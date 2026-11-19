@@ -10,7 +10,7 @@ const BRUTUS_LIMITS = (() => {
             gpuMinTriclinicAngle: 60, gpuMaxTriclinicAngle: 150 },
         meritResidualFloor: 1e-12,
         symmetryTolerance: 0.25,
-        tetragonalAxisTolerance: 0.02,
+        symmetryTightTolerance: 0.02,   // second, strict classification in post-processing
         derivativeRelativeStep: 1e-5,
         derivativeAbsoluteStep: 1e-7,
         // Loaded angles are rounded to 6 decimals (file-load.js), up to 5e-7 deg
@@ -42,7 +42,7 @@ const BRUTUS_LIMITS = (() => {
             positionToleranceFloor: 0.02, positionToleranceCeiling: 0.10,
             snapWindowDeg: 0.35, wavelengthMatchTolerance: 3e-4,
             ka2RatioMaxFactor: 1.7, ka2RatioMinFactor: 0.35 },
-        absences: { maxViolations: 2, lowIntensityFraction: 0.05, localWindowDeg: 15,
+        absences: { maxViolations: 2, impurityFraction: 0.1, lowIntensityFraction: 0.05, localWindowDeg: 15,
             listCap: 40, listCeiling: 150, ambiguityMargin: 2,
             detailsToStore: 2, consensusMinCount: 5, consensusMinFraction: 0.15,
             minVerified: 1, minVerifiedStrong: 2, chanceLevel: 0.05, extinctionWeight: 0.5,
@@ -69,11 +69,11 @@ const BRUTUS_LIMITS = (() => {
             descendingFraction: 0.8, suspiciousFraction: 0.2,
             minHeaderWavelength: 0.1, maxHeaderWavelength: 5 },
         conversion: { axisRelativeTolerance: 0.004, angleToleranceDeg: 0.12,
-            matrixCandidates: 600, namingTimeMs: 30000, maxMisfit: 0.03, resultLimit: 8 },
+            matrixCandidates: 3480, namingTimeMs: 30000, maxMisfit: 0.03, resultLimit: 8 },
         dialogs: { sgMinPeaks: 6, sgStageChunk: 4, sgShortlistExtra: 4 },
         inputs: {
             wavelength: { value: 1.54184, min: 0.1, max: 10, step: 0.00001 },
-            'max-volume': { value: 2000, min: 25, max: 12500, step: 100 },
+            'max-volume': { value: 2000, min: 25, max: 12500, step: 25 },   // 25: the default is on the spinner's grid
             'impurity-peaks': { value: 1, min: 0, max: 3, step: 1 },
             'tth-error': { value: 0.04, min: 0.0001, max: 1, step: 0.002 },
             'peak-threshold-slider': { value: 56, min: 0, max: 100 },

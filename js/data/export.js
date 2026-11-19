@@ -122,7 +122,13 @@ const buildExportContent = (fmt, pattern) => {
                     if (s.length <= 8) return s.padStart(8);
                 }
                 const s0 = Math.round(v) + '.';   // Fortran style, e.g. "1234567."
-                return (s0.length <= 8 ? s0 : v.toExponential(2).toUpperCase()).padStart(8);
+                if (s0.length <= 8) return s0.padStart(8);
+                // Eight digits fit as a plain integer; beyond that, four
+                // significant figures in exponent form. (Two decimals of
+                // exponent form used to be written from 1e7 up: 12345678
+                // came back as 12300000.)
+                const whole = String(Math.round(v));
+                return (whole.length <= 8 ? whole : v.toExponential(3).toUpperCase().replace('E+', 'E')).padStart(8);
             };
             const recPerLine = 5;
             const dataLines = [];

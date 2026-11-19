@@ -291,3 +291,42 @@ test('what a reader left out is the last thing the status box says after a load'
     assert.match(h.statuses.at(-1), /range 2 was not loaded/);
     assert.ok(h.statuses.some(message => /wavelength/.test(message)));
 });
+
+test('an emptied number field keeps its last valid value, not the factory default', () => {
+    const h = harness();
+    h.load('js/core/inputs.js');
+    const readNumber = h.evaluate('readNumberInput');
+    // Mo K-alpha1 typed or set by a preset, then the field is cleared.
+    const field = { value: '0.7093', defaultValue: '1.54184', min: '0.1', max: '10', dataset: {} };
+    assert.equal(readNumber(field), 0.7093);
+    field.value = '';
+    assert.equal(readNumber(field), 0.7093, 'a cleared Wavelength must not become Cu K-alpha');
+    field.value = 'abc';
+    assert.equal(readNumber(field), 0.7093);
+    field.value = '1.5406';
+    assert.equal(readNumber(field), 1.5406);
+    field.value = '';
+    assert.equal(readNumber(field), 1.5406);
+    // A field that never held a valid value still falls back to its default.
+    assert.equal(readNumber({ value: '', defaultValue: '2000', min: '1', max: '50000', dataset: {} }), 2000);
+});
+
+test('a recorded doublet outranks the intended-wavelength hint of a diffractometer file', () => {
+    const h = harness();
+    h.load('js/core/inputs.js');
+    h.load('js/data/wavelength.js');
+    const classify = radiation => h.value(`classifyFileWavelength(${JSON.stringify(radiation)})`);
+    // What a PANalytical instrument without a monochromator writes: intended="K-Alpha 1", both lines, ratio 0.5.
+    const tube = classify({ intended: 'K-Alpha 1', ka1: 1.540598, ka2: 1.544426, ratio: 0.5 });
+    assert.equal(tube.presetMatch, 'Cu_avg');
+    assert.match(tube.note, /doublet/);
+    // A doublet with no hint needs no note.
+    assert.equal(classify({ ka1: 1.540598, ka2: 1.544426, ratio: 0.5 }).note, null);
+    // Monochromated: a zero ratio, or the hint with no second line.
+    assert.equal(classify({ intended: 'K-Alpha 1', ka1: 1.540598, ka2: 1.544426, ratio: 0 }).presetMatch, 'Cu_ka1');
+    assert.equal(classify({ intended: 'K-Alpha 1', ka1: 1.540598 }).presetMatch, 'Cu_ka1');
+    // A wavelength the Wavelength field would clamp is not announced as loaded.
+    const hard = classify({ single: 0.0728 });
+    assert.equal(hard.wavelength, null);
+    assert.match(hard.note, /outside/);
+});

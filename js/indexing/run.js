@@ -8,6 +8,12 @@
 // What the last run searched with, for the final status line and the report.
 // null when the run did not use the GPU (CPU fallback only).
 let lastGpuRunSettings = null;
+// Every parameter the report prints, as the last run saw it (set when its
+// search starts): radiation, tolerances, 2-theta range, peak-search settings,
+// number of peaks used. The report used to read the controls as they stand
+// when it is written, so changing a field after a run changed what the report
+// said the run had used.
+let lastRunParameters = null;
 // Systems whose GPU search stopped because the candidate buffer filled, as
 // { label, fraction } with the fraction of the search space actually visited.
 // Reported in the final status line and the PDF report.
@@ -179,19 +185,30 @@ indexingFailures = [];
 // Kept so a Start that ends before searching anything (too few peaks, no
 // runnable system) can hand back the stats of the solutions still listed;
 // clearing them lost those stats from the report and the saved project.
-const previousProvenance = { lastDurationStr, lastIndexingStats, lastRunTotals, lastGpuRunSettings,
+const previousProvenance = { lastDurationStr, lastIndexingStats, lastRunTotals, lastGpuRunSettings, lastRunParameters,
     lastTruncatedSystems, lastSystemSearchStats, gpuDiagnostics, cpuDiagnostics };
 const restoreProvenance = () => {
+    pendingProvenanceRestore = null;
     if (mySessionToken !== indexingRunToken) return;
-    ({ lastDurationStr, lastIndexingStats, lastRunTotals, lastGpuRunSettings,
+    ({ lastDurationStr, lastIndexingStats, lastRunTotals, lastGpuRunSettings, lastRunParameters,
        lastTruncatedSystems, lastSystemSearchStats, gpuDiagnostics, cpuDiagnostics } = previousProvenance);
 };
+// Until the search really starts, a Stop has nothing to finalize: it hands the
+// previous run's statistics back instead (abortActiveIndexing). Finalizing
+// there wrote "Trials: 0, Time: 0.0s" over the provenance of the solutions
+// still listed, and the report and the saved project then carried that.
+pendingProvenanceRestore = () => {
+    ({ lastDurationStr, lastIndexingStats, lastRunTotals, lastGpuRunSettings, lastRunParameters,
+       lastTruncatedSystems, lastSystemSearchStats, gpuDiagnostics, cpuDiagnostics } = previousProvenance);
+};
+runSolutionCount = 0;
 // Clear provenance before the first await: device initialization itself can
 // be interrupted, and must never reuse the previous run's report totals.
 lastDurationStr = '';
 lastIndexingStats = '';
 lastRunTotals = null;
 lastGpuRunSettings = null;
+lastRunParameters = null;
 lastTruncatedSystems = [];
 lastSystemSearchStats = [];
 cumulativeTrials = 0;
@@ -283,6 +300,8 @@ activeWorkers = [];
 updateSolutionsTable();
 updateAllMarkers();
 showStatus(`Indexing started...`, 'info');
+// The search starts here: from now on a Stop finalizes what was found.
+pendingProvenanceRestore = null;
 
 indexingStartTime = performance.now();
 lastSystemSearchStats = systemsToSearch.map(s => ({
@@ -326,6 +345,25 @@ const baseParams = {
     runLog(`Systems, highest symmetry first: ${systemsToSearch.map(s => `${SEARCH_SYSTEMS[s].label} (${webgpuSystems.includes(s) ? 'GPU' : workerSystems.includes(s) ? 'CPU' : 'not run'})`).join(', ')}.`);
     if (lastGpuRunSettings) runLog(`GPU search: HKL basis ${lastGpuRunSettings.perUnknown}% per unknown, depth ${lastGpuRunSettings.depth}, ` +
            `FoM tolerance ${lastGpuRunSettings.fom}, up to ${fmtCount(lastGpuRunSettings.candidates)} candidate cells per system.`);
+    const ka2Preset = typeof getActiveKa2Preset === 'function' ? getActiveKa2Preset() : null;
+    const shown = (el) => (el && typeof el.textContent === 'string') ? el.textContent : '';
+    lastRunParameters = {
+        started: new Date().toISOString(),
+        file: loadedFileName || '',
+        radiation: preset ? preset.text : '',
+        wavelength: baseParams.wavelength,
+        maxVolume: baseParams.max_volume,
+        tthError: baseParams.tth_error,
+        impurityPeaks: baseParams.impurity_peaks,
+        refineZero: baseParams.refineZero,
+        ka2Stripped: ka2Preset ? !!ui.stripKa2Checkbox.checked : null,   // null: no K-alpha2 to strip
+        minPeak: shown(ui.peakThresholdValue),
+        prominence: shown(ui.peakProminenceValue),
+        tthMin: tthMinVal,
+        tthMax: tthMaxVal,
+        peaksUsed: filteredPeaks.length,
+        peaksPicked: pickedPeaks.length
+    };
 }
 // Stable data provenance: repeated searches on identical inputs can share
 // results, but changed peaks/wavelength/tolerance cannot suppress each other.
@@ -337,11 +375,41 @@ const totalTasks = workerSystems.length + webgpuSystems.length;
 taskProgress = new Array(totalTasks).fill(0);
 taskTotals = new Array(totalTasks).fill(0);
 
+// Progress is measured in WORK, not in systems. Each task used to get an
+// equal share, so with five systems the bar sat at 60% for the whole of the
+// monoclinic search, which is nine tenths of the trials. GPU tasks are
+// weighted by their planned trials (the numbers the parameter panel shows);
+// a run with CPU tasks, whose totals are not known in advance, keeps equal
+// shares.
+let taskWeights = null;
+const planTaskWeights = () => {
+    if (taskWeights) return taskWeights;
+    const equal = new Array(totalTasks).fill(1);
+    if (workerSystems.length || !qObsArray) return (taskWeights = equal);
+    try {
+        const w = webgpuSystems.map(s => Math.max(1, planGpuSearch(s, qObsArray.length, runGpuSettings).trials || 1));
+        taskWeights = w.every(Number.isFinite) ? w : equal;
+    } catch (_) { taskWeights = equal; }
+    return taskWeights;
+};
+const overallPercent = () => {
+    const w = planTaskWeights();
+    let sum = 0, total = 0;
+    for (let i = 0; i < totalTasks; i++) { sum += (w[i] || 1) * Math.min(100, taskProgress[i] || 0); total += (w[i] || 1); }
+    return total > 0 ? sum / total : 0;
+};
 const updateProgressBar = () => {
     if (!isCurrentRun() || totalTasks === 0) return;
-    const totalSum = taskProgress.reduce((a, b) => a + b, 0);
-    const totalPercentage = totalSum / totalTasks;
-    ui.progressBar.style.width = `${Math.min(100, totalPercentage)}%`;
+    const pct = Math.min(100, overallPercent());
+    ui.progressBar.style.width = `${pct}%`;
+    if (ui.progressBarContainer) ui.progressBarContainer.setAttribute('aria-valuenow', pct.toFixed(0));
+};
+// "about 3 min left", from the pace so far. Shown once there is enough of the
+// run behind us for the figure to mean something.
+const timeLeftText = (pct) => {
+    const elapsed = performance.now() - indexingStartTime;
+    if (!(pct >= 3) || !(pct < 99.5) || elapsed < 4000) return '';
+    return ` · about ${fmtDuration(elapsed * (100 - pct) / pct)} left`;
 };
 
 if (statusTextElement) statusTextElement.textContent = '[0%] Starting...';
@@ -351,19 +419,22 @@ const getGpuProgressCallback = (systemName, absoluteTaskIndex) => {
         if (!isCurrentRun()) return;
         taskProgress[absoluteTaskIndex] = chunkProgress * 100;
         updateProgressBar();
-        const totalPercentage = taskProgress.reduce((a, b) => a + b, 0) / totalTasks;
-        const message = `[${totalPercentage.toFixed(0)}%] GPU (${systemName}): ${numFound} candidates`;
+        const totalPercentage = Math.min(100, overallPercent());
+        const total = taskTotals[absoluteTaskIndex];
+        const message = `[${totalPercentage.toFixed(0)}%] ${systemName} (${absoluteTaskIndex + 1} of ${totalTasks}): ` +
+            `${(chunkProgress * 100).toFixed(0)}%${total ? ` of ${fmtCount(total)} trials` : ''} · ` +
+            `${Number(numFound).toLocaleString('en-US')} candidates${timeLeftText(totalPercentage)}`;
         throttledSetStatusText(message);
     };
     // The engine calls this once, before the chunk loop, with the dispatch
     // geometry it actually resolved. checkGpuLimits() estimates the same
     // numbers ahead of time, but this is the ground truth.
     cb.reportPlan = (plan) => {
-        console.log(`[perf] GPU plan (${plan.system}): ${plan.totalChunks.toLocaleString()} dispatches, ` +
+        console.log(`[perf] GPU plan (${plan.system}): ${plan.totalChunks.toLocaleString('en-US')} dispatches, ` +
                     `${plan.hklsPerChunk} hkl/chunk, ${plan.numPeakCombos} peak combos`);
         if (plan.totalChunks > CHUNK_COUNT_WARN_LIMIT) {
             showStatus(
-                `${systemName}: ~${plan.totalChunks.toLocaleString()} GPU dispatches queued — this run will be slow. ` +
+                `${systemName}: ~${plan.totalChunks.toLocaleString('en-US')} GPU dispatches queued — this run will be slow. ` +
                 `Press Stop and lower "Depth" to speed it up.`, 'error', 10000);
         }
     };
@@ -467,7 +538,7 @@ if (workerSystems.length > 0) {
                     const elapsedTimeSeconds = (performance.now() - indexingStartTime) / 1000;
                     const trialsPerSecond = (elapsedTimeSeconds > 0.1) ? cumulativeTrials / elapsedTimeSeconds : 0;
                     const totalPercentage = taskProgress.reduce((a, b) => a + b, 0) / totalTasks;
-                    const message = `[${totalPercentage.toFixed(0)}%] Trials: ${cumulativeTrials.toLocaleString()} (${trialsPerSecond.toLocaleString('en-US', { maximumFractionDigits: 0 })}/s)`;
+                    const message = `[${totalPercentage.toFixed(0)}%] Trials: ${cumulativeTrials.toLocaleString('en-US')} (${trialsPerSecond.toLocaleString('en-US', { maximumFractionDigits: 0 })}/s)`;
                     throttledSetStatusText(message);
 
                 } else if (type === 'solution') {
@@ -597,7 +668,7 @@ const runGpuSystem = async (system, absoluteTaskIndex) => {
         taskTotals[absoluteTaskIndex] = taskTotalTrials;
         Object.assign(stat, { taskIndex: absoluteTaskIndex, nHkl: nSearch, nPeaks: max_p, total: taskTotalTrials });
         console.log(`[perf] GPU task '${sys.label}': ${nSearch} hkl (${plan.percent.toFixed(1)}% of ${plan.max}), ` +
-                    `${max_p} peaks, ${taskTotalTrials.toLocaleString()} trials`);
+                    `${max_p} peaks, ${taskTotalTrials.toLocaleString('en-US')} trials`);
         runLog(`${sys.label}: GPU search started. ${nSearch} hkl (${plan.percent.toFixed(1)}% of ${plan.max}), lowest ${max_p} peaks, ${fmtCount(taskTotalTrials)} trials planned.`);
 
         // 4. Execution
@@ -606,6 +677,9 @@ const runGpuSystem = async (system, absoluteTaskIndex) => {
         const handleIntermediateResults = (newCells) => {
             if (!isCurrentRun()) return;
             cellsDispatchedToRefine += newCells.length;
+            // Kept on the row as it grows: a Stop abandons this call before its
+            // own bookkeeping runs, and the stopped system used to show "-".
+            stat.candidates = cellsDispatchedToRefine;
             const t0 = performance.now();
             // Send the whole GPU-chunk's worth of cells as a single batched
             // call to the pool. The pool splits across workers round-robin,
@@ -620,6 +694,7 @@ const runGpuSystem = async (system, absoluteTaskIndex) => {
             throw new Error(`Engine missing method ${cfg.engineMethod}`);
         }
         const tEngineStart = performance.now();
+        stat.startedAt = tEngineStart;
         const engineResult = await engineFn.call(
             engine,
             qObsArray,
@@ -706,6 +781,8 @@ if (webgpuSystems.length > 0) {
         // cells dispatched during the GPU runs. If the GPU produced cells
         // faster than the workers could refine them, drainMs > 0.
         if (statusTextElement) statusTextElement.textContent = 'Refining candidate cells...';
+        // The search itself is over (a truncated system leaves the bar short).
+        if (ui.progressBar) ui.progressBar.style.width = '100%';
         const tDrainStart = performance.now();
         await runPool.drain(BRUTUS_LIMITS.workers.stallMs, poolMark);
         if (!isCurrentRun()) return;
@@ -731,8 +808,10 @@ if (webgpuSystems.length > 0 && solutions.length > 0 && !runStopSignal.stop) {
     // run: 2291 ms over 40 parents versus 132 ms over the sieved set, same
     // final cell. `solutions` itself is left intact; this only decides which
     // cells are worth handing to the search.
+    // quiet, unmarked: this call only chooses parents. Nothing leaves the list,
+    // so it must not announce "Sieve discarded N" or rewrite the ≡ marks.
     const postParents = applyFinalSieve(solutions.filter(s => s._fitContext === fitContext &&
-        hasRefinedZero(s) === baseParams.refineZero));
+        hasRefinedZero(s) === baseParams.refineZero), { quiet: true, mark: false });
 
     // Spend the saving on a deeper search instead of pocketing it. With a
     // handful of genuinely distinct parents the per-parent budget can be
@@ -816,6 +895,7 @@ if (isCurrentRun()) finalizeIndexing(false, mySessionToken);
         finalizeIndexing(false, mySessionToken);
     }
 } finally {
+    if (mySessionToken === indexingRunToken) pendingProvenanceRestore = null;
     // Only the CURRENT run may release the page-lifetime pool. A run that was
     // stopped reaches this block late -- after its GPU chunk or a pending await
     // returns -- and by then Stop has already terminated the pool and the user
@@ -903,6 +983,8 @@ for (const st of lastSystemSearchStats) {
     if (!st.note && st.truncated !== null) st.note = `truncated at ${fmtSearchedPercent(st.truncated)} (buffer full)`;
     if (!st.note && st.mode === 'GPU' && st.total === null) st.note = stoppedByUser ? 'not reached (stopped)' : 'not run';
     if (!st.note && stoppedByUser && st.total !== null && st.done < st.total) st.note = 'stopped';
+    if (st.timeMs == null && Number.isFinite(st.startedAt)) st.timeMs = performance.now() - st.startedAt;
+    delete st.startedAt;
 }
 if (lastSystemSearchStats.length) {
     console.log('[indexing] per system:\n' + formatSystemSearchStats(lastSystemSearchStats).join('\n'));
@@ -914,13 +996,17 @@ runLog(`Search ${indexingFailures.length ? 'interrupted' : stoppedByUser ? 'stop
        `${fmtCount(solutions.length)} candidate cells reached the list before the final sieve.`);
 
 
+try {
 // Update screen status temporarily
 if (statusTextElement) statusTextElement.textContent = 'Applying final sieve...';
 
 // Apply Sieve
 const _perfSieveEnd = perfStart('applyFinalSieve');
 const _nBeforeSieve = solutions.length;
-solutions = applyFinalSieve(solutions);
+// The run that just finished takes the result cap first (see applyFinalSieve).
+const _runContext = (solutions.find(s => s && s._runToken === runToken && s._fitContext != null) || {})._fitContext ?? null;
+solutions = applyFinalSieve(solutions, { currentContext: _runContext });
+const _sieveReport = (typeof lastSieveReport !== 'undefined' && lastSieveReport) || { capped: 0 };
 _perfSieveEnd(`(${_nBeforeSieve} -> ${solutions.length})`);
 // A solution opened during the run may have been sieved away. Left selected,
 // its ticks stayed on the plot and the Solution menu stayed enabled while
@@ -930,7 +1016,8 @@ if (selectedSolution && !solutions.includes(selectedSolution)) applySolutionSele
     const perSystem = {};
     for (const x of solutions) perSystem[x.system] = (perSystem[x.system] || 0) + 1;
     runLog(`Final sieve: ${_nBeforeSieve} cells -> ${solutions.length} distinct solutions (` +
-           `${Object.entries(perSystem).map(([k, n]) => `${k} ${n}`).join(', ') || 'none'}).`);
+           `${Object.entries(perSystem).map(([k, n]) => `${k} ${n}`).join(', ') || 'none'}).` +
+           (_sieveReport.capped ? ` ${_sieveReport.capped} further distinct cells were dropped by the ${BRUTUS_LIMITS.solutions.finalCount}-solution cap.` : ''));
 }
 
 // Space Group Analysis
@@ -955,6 +1042,7 @@ const filteredPeaks = pickedPeaks.filter(p => p.tth >= tthMinVal && p.tth <= tth
 // analysis it was given when it was found.
 const needsAnalysis = (sol) =>
     !sol.analysis || runToken === null || sol._runToken === runToken;
+let _analysisFailures = 0;
 const _nStale = solutions.filter(s => !needsAnalysis(s)).length;
 if (_nStale > 0) {
     console.log(`[perf] spaceGroupAnalysis: keeping ${_nStale} analysis result(s) from earlier run(s).`);
@@ -964,16 +1052,24 @@ const _perfSgEnd = perfStart('spaceGroupAnalysis');
 if (spaceGroupData) {
     solutions.forEach(sol => {
         if (!needsAnalysis(sol)) return;
-        sol.analysis = analyzeSystematicAbsences(
-            sol,
-            filteredPeaks,
-            spaceGroupData,
-            getWavelength(),
-            getTthError(),
-            tthMaxVal,
-            getImpurityPeaks(),
-            tthMinVal
-        );
+        // One cell whose analysis throws must not take the whole run down
+        // with it: on the Stop path nothing else would ever unlock the UI.
+        try {
+            sol.analysis = analyzeSystematicAbsences(
+                sol,
+                filteredPeaks,
+                spaceGroupData,
+                getWavelength(),
+                getTthError(),
+                tthMaxVal,
+                getImpurityPeaks(),
+                tthMinVal
+            );
+        } catch (error) {
+            console.error('Systematic-absence analysis failed for a solution:', error);
+            sol.analysis = null;
+            _analysisFailures++;
+        }
     });
 } else {
     console.warn('Space group data not available');
@@ -1000,19 +1096,52 @@ if (statusTextElement) statusTextElement.textContent = '';
 setUIState(false);    
 
 // Sort and Update Table
-sortState = { column: 'm20', direction: 'desc' };
+setSolutionSort('m20', 'desc');
 sortSolutions(); 
 
-displayedSolutions = solutions.slice(0, MAX_DISPLAYED_SOLUTIONS); 
+displayedSolutions = listedSolutions(); 
 updateSolutionsTable(); 
 
 // Final Toast Message / LED
-if (solutions.length > 0) {
+// What the user must not miss, appended to whichever message ends the run and
+// left in the status bar: a system whose candidate buffer filled was only
+// partly searched. It used to appear for 8 s mid-run and in the Log only.
+const truncationNote = lastTruncatedSystems.length
+    ? 'Search TRUNCATED (candidate buffer full): ' +
+      lastTruncatedSystems.map(t => `${t.label} at ${fmtSearchedPercent(t.fraction)}`).join(', ') +
+      '. Lower FoM Tolerance or raise Candidates to search the rest.'
+    : '';
+const analysisNote = _analysisFailures
+    ? ` The systematic-absence analysis failed for ${_analysisFailures} solution(s) (see the console).` : '';
+// `solutions` survives across runs: what THIS run found is runSolutionCount.
+const foundThisRun = runSolutionCount > 0;
+if (solutions.length > 0 && foundThisRun) {
     const message = indexingFailures.length ? 'Indexing interrupted.' : stoppedByUser ?
         'Indexing stopped by user.' : 
         'Indexing complete.';
-    showStatus(`${message} Found ${solutions.length} potential solution(s).`, 'success');
+    showStatus(`${message} ${solutions.length} potential solution(s) listed.` +
+               (truncationNote ? ' ' + truncationNote : '') + analysisNote,
+               (truncationNote || analysisNote) ? 'info' : 'success', (truncationNote || analysisNote) ? 15000 : undefined);
     ui.solutionsLed.className = 'led-indicator green';
+} else if (solutions.length > 0) {
+    // Nothing from this run; the rows listed are from earlier runs, fitted to
+    // whatever peaks and settings those had. Do not call that a success.
+    const earlier = `The ${solutions.length} solution(s) still listed are from earlier runs.`;
+    if (stoppedByUser) {
+        showStatus(`Indexing stopped by user. This run found no cell in the part of the search that ran. ${earlier}`, 'info', 10000);
+    } else {
+        const why = explainNoSolutions(gpuDiagnostics, cpuDiagnostics, {
+            nPeaks: filteredPeaks.length,
+            tthMin: tthMinVal,
+            tthMax: tthMaxVal,
+            lambda: getWavelength(),
+            tthError: getTthError(),
+            maxVolume: getMaxVolume(),
+            systems: Array.from(ui.systemCheckboxes).filter(cb => cb.checked).map(cb => cb.value),
+        });
+        showStatus(`This run found no cell. ${earlier} ${why.join(' | ')}` + (truncationNote ? ' ' + truncationNote : ''), 'error', 20000);
+        for (const r of why) console.log(`[indexing] no solutions this run — ${r}`);
+    }
 } else {
     const message = indexingFailures.length ? 'Indexing interrupted.' : stoppedByUser ? 'Indexing stopped by user.' : 'Indexing finished.';
     // Say WHY. A bare "no solutions" leaves the user guessing between Max
@@ -1042,6 +1171,12 @@ if (indexingFailures.length) {
     const warning = 'Search incomplete: ' + indexingFailures.join(' ');
     if (statusTextElement) statusTextElement.textContent = warning;
     showStatus(warning, 'error', 20000);
+} else if (truncationNote && statusTextElement) {
+    statusTextElement.textContent = truncationNote;
+}
+} finally {
+    // Whatever happened above, the run is over: never leave the UI locked.
+    if (isIndexing) setUIState(false);
 }
 };
 ui.startIndexingButton.addEventListener('click', startIndexing);
@@ -1075,6 +1210,17 @@ ui.startIndexingButton.addEventListener('click', startIndexing);
     const abortedRunToken = indexingRunToken;
 
     indexingRunToken++; // invalidate any background startIndexing() loop
+
+    // Stopped before the search began (device initialisation): there is
+    // nothing to sieve or report. Hand back the previous run's statistics.
+    if (typeof pendingProvenanceRestore === 'function') {
+        const restore = pendingProvenanceRestore;
+        pendingProvenanceRestore = null;
+        restore();
+        setUIState(false);
+        if (shouldFinalize) showStatus('Indexing stopped before the search started.', 'info');
+        return;
+    }
 
     if (shouldFinalize) {
         // Immediately run final sieve and space group check on solutions found so far

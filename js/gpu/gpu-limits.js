@@ -31,7 +31,7 @@ const estimateGpuChunks = (plan) => {
     const threadBudget = cfg.maxThreadsPerDispatch;
     const wgY = cfg.workgroupY;
     const maxHklPerDispatch = Math.floor(threadBudget / Math.max(1, numPeakCombos));
-    const wgCount = Math.max(1, Math.min(Math.ceil(maxHklPerDispatch / wgY), BRUTUS_LIMITS.gpu.workgroupsYCap));
+    const wgCount = Math.max(1, Math.min(Math.floor(maxHklPerDispatch / wgY), BRUTUS_LIMITS.gpu.workgroupsYCap));
     const hklsPerChunk = wgCount * wgY;
     return { totalHklCombos, numPeakCombos, hklsPerChunk,
              estChunks: Number(totalHklCombos) / hklsPerChunk };
@@ -82,6 +82,13 @@ const checkGpuLimits = () => {
         }
         if (estChunks > CHUNK_COUNT_WARN_LIMIT) {
             warnings.push(`${label} ~${Math.round(estChunks).toLocaleString('en-US')} dispatches`);
+        }
+        // One workgroup row is the smallest dispatch there is. With very many
+        // peak combinations (triclinic at Depth 10 and above) even that is
+        // larger than the thread budget the watchdog guard was tuned for.
+        const budget = WebGPUEngine.SYSTEM_CONFIGS[system].maxThreadsPerDispatch;
+        if (hklsPerChunk * numPeakCombos > 1.25 * budget) {
+            warnings.push(`${label} dispatches are ${(hklsPerChunk * numPeakCombos / budget).toFixed(1)}x the size a weak GPU handles safely`);
         }
     }
     if (warnings.length && statusTextElement) {

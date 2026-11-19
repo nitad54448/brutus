@@ -12,10 +12,14 @@ function refineAndTestSolution( initialParams, data, state, postMessage_func ) {
 
     // --- Single exit function ---
     // Only a real solution is ever posted.
+    // The M(20) this call reached for the cell it refined (0 when it never got
+    // that far). The R-lattice probe below reads it from its recursive call.
+    let refinedM20 = 0, rTwinM20 = -1;
     const exitFunction = (payload = null) => {
         if (payload) {
             postMessage_func({ type: 'solution', payload: payload });
         }
+        return refinedM20;
     };
 
     // --- Rejection accounting -------------------------------------------
@@ -86,6 +90,7 @@ function refineAndTestSolution( initialParams, data, state, postMessage_func ) {
                 let q_to_match;
                 if (Math.abs(zero_corr_deg) > 1e-9) {
                     const corrected_tth_rad = tth_obs_rad[original_idx] - zero_corr_deg * RAD;
+                    if (!(corrected_tth_rad > 0 && corrected_tth_rad < Math.PI)) continue;
                     q_to_match = (4 * Math.sin(corrected_tth_rad / 2) ** 2) / (wavelength ** 2);
                 } else {
                     q_to_match = q_obs[i];
@@ -99,7 +104,7 @@ function refineAndTestSolution( initialParams, data, state, postMessage_func ) {
                     if (diff < min_diff) { min_diff = diff; best_match_idx = j; }
                 }
                 if (best_match_idx !== -1 && min_diff < tolerance) {
-                    cands.push({ i, original_idx, best_match_idx, min_diff });
+                    cands.push({ i, original_idx, best_match_idx, min_diff, q_to_match });
                 }
             }
             // Closest peak wins a contested reflection.
@@ -116,7 +121,7 @@ function refineAndTestSolution( initialParams, data, state, postMessage_func ) {
             const peak_indices = [];
             for (const c of claimed) {
                 const { h, k, l } = all_possible_reflections[c.best_match_idx];
-                indexed_pairs.push({ q_obs: q_obs[c.i], hkl: [h, k, l] });
+                indexed_pairs.push({ q_obs: q_obs[c.i], q_corr: c.q_to_match, hkl: [h, k, l] });
                 peak_indices.push(c.original_idx);
             }
 
@@ -124,8 +129,15 @@ function refineAndTestSolution( initialParams, data, state, postMessage_func ) {
             if (indexed_pairs.length < min_indexed[system]) { if (!quiet) bump('tooFewIndexed'); return null; }
 
             const M = indexed_pairs.map(p => getLSDesignRow(p.hkl, system));
-            const q_vec = indexed_pairs.map(p => p.q_obs);
-            if (refineZero) {
+            // The zero is a fitted column only while that leaves at least one
+            // degree of freedom. Triclinic with exactly 7 pairs would be 7
+            // unknowns on 7 equations: an exact fit, M(20) in the millions and
+            // no standard deviations. There the zero is HELD at the trial
+            // offset instead (the rule mcLeastSquaresPolish and the swap search
+            // already follow), and the cell is fitted to the corrected q.
+            const fitZero = refineZero && indexed_pairs.length > M[0].length + 1;
+            const q_vec = indexed_pairs.map(p => fitZero ? p.q_obs : p.q_corr);
+            if (fitZero) {
                 M.forEach((row, i) => {
                     const tth_rad = tth_obs_rad[peak_indices[i]];
                     row.push((2 / (wavelength ** 2)) * Math.sin(tth_rad));
@@ -136,6 +148,8 @@ function refineAndTestSolution( initialParams, data, state, postMessage_func ) {
 
             const fit = solveLeastSquares(M, q_vec, ls_weights);
             if (!fit || !fit.solution) { if (!quiet) bump('fitFailed'); return null; }
+            // Callers read the zero as the last element of the solution.
+            if (refineZero && !fitZero) fit.solution = [...fit.solution, zero_corr_deg * RAD];
             return { fit, indexed_pairs, peak_indices };
         };
 
@@ -144,8 +158,14 @@ function refineAndTestSolution( initialParams, data, state, postMessage_func ) {
         // dropped before its zero was ever fitted. Then try trial offsets
         // (steps of the 2θ error, up to zeroScanMaxDeg) and keep the one
         // indexing the most peaks; round 2 re-pairs at its fitted zero.
+        //
+        // The scan also runs when zero = 0 pairs only PART of the list. On a
+        // dense pattern a correct cell with a real offset still finds the
+        // minimum number of chance matches at zero = 0; that used to count as
+        // success, the scan was skipped, the zero was fitted on a wrong
+        // pairing and the cell came out with M(20) = 0.
         let result = pair_and_fit(0, refineZero);
-        if (!result && refineZero) {
+        if (refineZero && (!result || result.indexed_pairs.length < n_all - impurity_peaks)) {
             const { zeroScanMaxDeg, zeroScanMinStepDeg } = BRUTUS_LIMITS.search;
             const step = Math.max(tth_error, zeroScanMinStepDeg);
             for (let z = step; z <= zeroScanMaxDeg + 1e-9; z += step) {
@@ -186,7 +206,7 @@ function refineAndTestSolution( initialParams, data, state, postMessage_func ) {
                 const peaks_for_merit_20_refined = [];
                 for (let i = 0; i < n_20; i++) {
                     const original_peak = peaks_sorted_by_q[i];
-                    const corrected_tth_deg = original_peak.tth - (refined_cell.zero_correction || 0);
+                    const corrected_tth_deg = Math.min(180 - 1e-4, Math.max(1e-4, original_peak.tth - (refined_cell.zero_correction || 0)));
                     const corrected_tth_rad = corrected_tth_deg * RAD;
                     const corrected_q = (4 * Math.sin(corrected_tth_rad / 2)**2) / (wavelength**2);
                     peaks_for_merit_20_refined.push({ ...original_peak, q: corrected_q, tth: corrected_tth_deg });
@@ -198,11 +218,12 @@ function refineAndTestSolution( initialParams, data, state, postMessage_func ) {
                     diag.bestM20 = Math.max(diag.bestM20 ?? -Infinity, final_m20);
                     diag.refined = (diag.refined || 0) + 1;
                 }
+                refinedM20 = isFinite(final_m20) ? final_m20 : 0;
                 if (final_m20 <= min_m20) bump('lowM20');
 
                 const peaks_for_merit_all_refined = [];
                 for (let i = 0; i < n_all; i++) {
-                    const original_peak = peaks_sorted_by_q[i]; const corrected_tth_deg = original_peak.tth - (refined_cell.zero_correction || 0);
+                    const original_peak = peaks_sorted_by_q[i]; const corrected_tth_deg = Math.min(180 - 1e-4, Math.max(1e-4, original_peak.tth - (refined_cell.zero_correction || 0)));
                     const corrected_tth_rad = corrected_tth_deg * RAD; const corrected_q = (4 * Math.sin(corrected_tth_rad / 2)**2) / (wavelength**2);
                     peaks_for_merit_all_refined.push({ ...original_peak, q: corrected_q, tth: corrected_tth_deg });
                 }
@@ -216,16 +237,25 @@ function refineAndTestSolution( initialParams, data, state, postMessage_func ) {
                         countIndexedPeaks(q_R, peaks_for_merit_all_refined, local_get_q_tolerance) ===
                             countIndexedPeaks(q_calc_sorted_refined, peaks_for_merit_all_refined, local_get_q_tolerance)) {
                         if (diag) diag.rLatticeProbes = (diag.rLatticeProbes || 0) + 1;
-                        refineAndTestSolution({ a: refined_cell.a, c: refined_cell.c, system: 'hexagonal', lattice: 'R' },
+                        rTwinM20 = refineAndTestSolution({ a: refined_cell.a, c: refined_cell.c, system: 'hexagonal', lattice: 'R' },
                                               data, state, postMessage_func);
                     }
                 }
 
-                if (final_m20 > min_m20) {
+                // When the R description scores at least as well, this primitive
+                // twin is the same lattice, less well described: it is not posted.
+                // Relying on the two sharing a solution key was not enough -- on
+                // noisy data they refine to cells that differ in the 4th decimal,
+                // both were listed, and the P twin then survived the final sieve
+                // beside the cubic cell its R twin had merged into.
+                if (final_m20 > min_m20 && !(rTwinM20 >= final_m20)) {
                     const { m20: final_m_all, fN: final_fN_all } = calculateFiguresOfMerit(q_calc_sorted_refined, peaks_for_merit_all_refined, impurity_peaks, local_get_q_tolerance, wavelength);
                     
                     refined_cell.m20 = final_m20; refined_cell.fN_20 = final_fN_20; refined_cell.n_20 = n_20;
                     refined_cell.m_all = final_m_all; refined_cell.fN_all = final_fN_all; refined_cell.n_all = n_all;
+                    // How many of those lines the cell indexes: what M and F do not say.
+                    refined_cell.idx_20 = countIndexedPeaks(q_calc_sorted_refined, peaks_for_merit_20_refined, local_get_q_tolerance);
+                    refined_cell.idx_all = countIndexedPeaks(q_calc_sorted_refined, peaks_for_merit_all_refined, local_get_q_tolerance);
                     refined_cell.errors = propagateErrors(system, fitResult_with_zero_final, refined_cell);
                     final_solution_to_post = refined_cell;
                 }

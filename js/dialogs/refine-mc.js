@@ -12,6 +12,7 @@
 // if the user asks for more than one) and keeps only cells that beat their
 // parent's M20. Zero is a search dimension whenever "Refine Zero" is on.
 let mcRunning = false;
+let mcStopRequested = false;   // set by Stop / Esc during a run: finish the current restart, keep the best so far
 // The solution the dialog was opened on. Captured at open, as Space Group MC
 // does: re-resolving the clicked ROW at Apply time picked up a different cell
 // whenever the table had been re-rendered in between (a run still filling it,
@@ -20,9 +21,12 @@ let mcParent = null;
 const mcOverlay = document.getElementById('mc-overlay');
 const mcMsg = document.getElementById('mc-msg');
 const mcApplyBtn = document.getElementById('mc-apply');
+const mcCancelBtn = document.getElementById('mc-cancel');
 let mcReturnFocus = null;
 const closeMcModal = () => {
-    if (mcRunning) return;               // don't close mid-run
+    // During a run the same gesture (the Cancel button, now Stop, or Esc) asks it to
+    // stop; the dialog closes or reports once the current restart has ended.
+    if (mcRunning) { mcStopRequested = true; mcMsg.textContent = 'Stopping after the current run...'; return; }
     mcOverlay.classList.remove('open');
     if (mcReturnFocus?.isConnected && mcReturnFocus.getClientRects().length) mcReturnFocus.focus();
     if (document.activeElement !== mcReturnFocus || mcOverlay.contains(document.activeElement))
@@ -42,7 +46,7 @@ document.getElementById('ctx-mc').addEventListener('click', () => {
     mcParent = parent;
 
     document.getElementById('mc-title').textContent =
-        `Refine MC - ${parent.system}, a=${parent.a.toFixed(4)}` +
+        `Refine - ${parent.system}, a=${parent.a.toFixed(4)}` +
         (parent.b ? `, b=${parent.b.toFixed(4)}` : '') +
         (parent.c ? `, c=${parent.c.toFixed(4)}` : '');
     mcMsg.textContent = '';
@@ -62,7 +66,8 @@ document.getElementById('ctx-mc').addEventListener('click', () => {
     if (el) el.addEventListener('input', () => el.classList.remove('invalid'));
 });
 document.getElementById('mc-cancel').addEventListener('click', closeMcModal);
-mcOverlay.addEventListener('click', (e) => { if (e.target === mcOverlay) closeMcModal(); });
+// A click outside closes the dialog, but does not stop a run: that takes Stop or Esc.
+mcOverlay.addEventListener('click', (e) => { if (e.target === mcOverlay && !mcRunning) closeMcModal(); });
 document.addEventListener('keydown', (e) => {
     if (!mcOverlay.classList.contains('open')) return;
     if (e.key === 'Escape' && mcOverlay.classList.contains('open')) closeMcModal();
@@ -128,6 +133,16 @@ mcApplyBtn.addEventListener('click', () => {
         mcMsg.textContent = 'Invalid wavelength.';
         return;
     }
+    // A cell outside the search limits cannot be refined at all (every trial is
+    // rejected), which used to be reported as "no improvement, try more
+    // iterations". A cell from Convert, three or four times the volume of its
+    // parent, gets here easily.
+    if (typeof cellWithinPhysicalLimits === 'function' && !cellWithinPhysicalLimits(parent, { max_volume: getMaxVolume() })) {
+        mcMsg.classList.remove('info');
+        mcMsg.textContent = `This cell (V = ${Number(parent.volume || 0).toFixed(1)} Å³) is outside the search limits ` +
+            `(Max Volume ${getMaxVolume()} Å³, or an axis or angle out of range), so it cannot be refined. Raise Max Volume on the Indexing tab.`;
+        return;
+    }
 
     // --- build the state object the MC expects --------------------------
     // Same shape refineAndTestSolution uses in the worker, so the tolerances
@@ -163,31 +178,34 @@ mcApplyBtn.addEventListener('click', () => {
     };
 
     // --- run --------------------------------------------------------------
-    // Operates on the clicked solution only. The call is synchronous and can
-    // take a couple of seconds, so the button is disabled and the dialog is
-    // held open with a message; one setTimeout yield lets the browser paint
-    // that message before the walk blocks the thread.
+    // One restart per timer tick, with the seeds and the selection rule of
+    // monteCarloRefineCell, so the result is the one the single blocking call
+    // gave. The page used to freeze for the whole refinement (twenty restarts
+    // of twenty thousand steps is a long time to look at a dead window), with
+    // no progress and no way out. Between restarts the dialog now says where
+    // it is, and Stop (the Cancel button, or Esc) ends the run and keeps the
+    // best cell found so far.
     mcRunning = true;
+    mcStopRequested = false;
     mcApplyBtn.disabled = true;
     mcApplyBtn.textContent = 'Running...';
+    mcCancelBtn.textContent = 'Stop';
     mcMsg.classList.add('info');
-    mcMsg.textContent = `Refining ${nRestarts} run(s) of ${nIterations} iterations...`;
+    mcMsg.textContent = `Refining: run 1 of ${nRestarts} (${nIterations} iterations each)...`;
 
-    setTimeout(() => {
-        let res = null, failure = null;
-        try {
-            res = monteCarloRefineCell(parent, mcData, mcState, {
-                iterations: nIterations,
-                restarts: nRestarts
-            });
-        } catch (err) {
-            failure = err && err.message ? err.message : 'unknown error';
-            console.warn('MC refinement failed:', err);
-        }
-
+    let best = null, bestM20 = -Infinity, bestMAll = -Infinity, failure = null, runsDone = 0;
+    const better = (cand) => {
+        const m = isFinite(cand.m20) ? cand.m20 : -Infinity, ma = isFinite(cand.m_all) ? cand.m_all : -Infinity;
+        if (m > bestM20 + 1e-9 || (Math.abs(m - bestM20) <= 1e-9 && ma > bestMAll + 1e-9)) { best = cand; bestM20 = m; bestMAll = ma; }
+    };
+    const finish = () => {
+        const stopped = mcStopRequested && runsDone < nRestarts;
         mcRunning = false;
+        mcStopRequested = false;
         mcApplyBtn.disabled = false;
         mcApplyBtn.textContent = 'Apply';
+        mcCancelBtn.textContent = 'Cancel';
+        const res = best;
 
         if (failure) {
             mcMsg.classList.remove('info');
@@ -200,9 +218,10 @@ mcApplyBtn.addEventListener('click', () => {
         const baseM20 = res && res.mcFrom && isFinite(res.mcFrom.m20) ? res.mcFrom.m20 : (parent.m20 || 0);
         if (!res || !isFinite(res.m20) || res.m20 <= baseM20) {
             mcMsg.classList.remove('info');
-            mcMsg.textContent =
-                `No improvement on this cell's M20 for the current peak list. ` +
-                `Try more iterations or restarts.`;
+            mcMsg.textContent = stopped
+                ? `Stopped after ${runsDone} of ${nRestarts} runs: no improvement on this cell's M20 so far.`
+                : `No improvement on this cell's M20 for the current peak list. ` +
+                  `Try more iterations or restarts.`;
             return;
         }
 
@@ -220,12 +239,32 @@ mcApplyBtn.addEventListener('click', () => {
         const parentIdx = solutions.indexOf(parent);
         if (parentIdx >= 0) solutions.splice(parentIdx, 0, res);
         else solutions.push(res);
-        displayedSolutions = solutions.slice(0, MAX_DISPLAYED_SOLUTIONS);
+        displayedSolutions = listedSolutions();
         updateSolutionsTable();
         updateAllMarkers();
         closeMcModal();
         showStatus(
-            `MC refined: M20 ${baseM20.toFixed(2)} -> ${res.m20.toFixed(2)}`,
+            `MC refined: M20 ${baseM20.toFixed(2)} -> ${res.m20.toFixed(2)}` +
+            (stopped ? ` (stopped after ${runsDone} of ${nRestarts} runs)` : ''),
             'success', 8000);
-    }, 0);
+    };
+    const runOne = (r) => {
+        if (mcStopRequested || r >= nRestarts) { finish(); return; }
+        try {
+            const cand = monteCarloRefineCell(parent, mcData, mcState, { iterations: nIterations, restarts: 1, seed: 12345 + r * 7919 });
+            if (cand) better(cand);
+        } catch (err) {
+            failure = err && err.message ? err.message : 'unknown error';
+            console.warn('MC refinement failed:', err);
+            finish();
+            return;
+        }
+        runsDone = r + 1;
+        if (runsDone < nRestarts && !mcStopRequested) {
+            mcMsg.textContent = `Refining: run ${runsDone + 1} of ${nRestarts}` +
+                (best ? ` \u2014 best M20 so far ${bestM20.toFixed(2)}` : '') + '...';
+        }
+        setTimeout(() => runOne(r + 1), 16);  // one frame: the page repaints, and a Stop can arrive
+    };
+    setTimeout(() => runOne(0), 0);
 });

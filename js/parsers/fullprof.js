@@ -42,8 +42,14 @@
             // separator: split on it, that row reads as the triple 10 2 1234
             // and a decimal-comma two-column file loads as garbage.
             if (t.includes(',') && !t.includes('.')) continue;
-            const nums = t.split(/[\s,]+/).map(Number);
-            if (nums.length !== 3 || !nums.every(Number.isFinite)) continue;
+            // Three numbers, optionally followed by a title that does not start
+            // with a fourth number ("10.000 0.025 159.00 CPD RRRR PbSO4 ...",
+            // the DBWS/FullProf style). The count/packing signatures below
+            // still have to confirm the format.
+            const tok = t.split(/[\s,]+/);
+            const nums = tok.slice(0, 3).map(Number);
+            if (tok.length < 3 || !nums.every(Number.isFinite)) continue;
+            if (tok.length > 3 && Number.isFinite(Number(tok[3]))) continue;
             if (!(nums[1] > 0) || !(nums[2] > nums[0])) continue;
             [start, step, end] = nums;
             i = j;

@@ -142,6 +142,9 @@ class RefinementWorkerPool {
         for (const w of [...this.workers]) if (w.activeBatches.size) this._removeWorker(w);
         for (const resolve of this.pendingResolvers.values()) resolve();
         this.pendingResolvers.clear();
+        // The idle workers stay for the next run, but not with this run's
+        // de-duplication ledger (up to 20,000 keys each) held until then.
+        this.reset();
         this._wake();
     }
     reset() {

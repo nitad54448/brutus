@@ -77,9 +77,10 @@ function sgLatticeFrame(cell, data, state) {
     const qs = Float64Array.from(refl.map(r => r.q));
     const grp = sgResolutionGroups(qs, wl, data.tth_error);
 
-    const w = sgMeasuredWindow(data, state);
+    const zero = (cell && Number.isFinite(cell.zero_correction)) ? cell.zero_correction : 0;
+    const w = sgMeasuredWindow(data, state, zero);
     return { refl, qs, groupOf: grp.groupOf, centres: grp.centres, nGroups: grp.count,
-             qLo: w.qLo, qHi: w.qHi };
+             qLo: w.qLo, qHi: w.qHi, zero };
 }
 // The window inside which an absence is EVIDENCE.
 //
@@ -96,17 +97,21 @@ function sgLatticeFrame(cell, data, state) {
 // data.tth_min / data.tth_max are the user's own 2-theta limits. When a caller
 // does not supply them the observed span is used, which is the old, conservative
 // behaviour.
-function sgMeasuredWindow(data, state) {
+function sgMeasuredWindow(data, state, zero = 0) {
     const wl = data.wavelength;
+    const z = Number.isFinite(zero) ? zero : 0;
     const qOf = (tth) => {
-        const st = Math.sin(tth * RAD / 2);
+        const tc = tth - z;
+        if (!(tc > 0 && tc < 180)) return NaN;
+        const st = Math.sin(tc * RAD / 2);
         return (4 * st * st) / (wl * wl);
     };
     let qLo = Infinity, qHi = -Infinity;
     for (const p of state.peaks_sorted_by_q) {
-        if (!isFinite(p.q)) continue;
-        if (p.q < qLo) qLo = p.q;
-        if (p.q > qHi) qHi = p.q;
+        const qp = z !== 0 && isFinite(p.tth) ? qOf(p.tth) : p.q;
+        if (!isFinite(qp)) continue;
+        if (qp < qLo) qLo = qp;
+        if (qp > qHi) qHi = qp;
     }
     if (!isFinite(qLo)) return { qLo: -Infinity, qHi: Infinity };
     qLo *= 0.999; qHi *= 1.001;
@@ -130,7 +135,10 @@ function sgGroupMask(frame, allowed) {
         const g = frame.groupOf[i];
         if (mask[g]) continue;
         const r = frame.refl[i];
-        if (allowed(r.h, r.k, r.l)) mask[g] = 1;
+        // The line list merges exactly coincident families (cubic 300/221,
+        // 330/411) into one entry: the line is there if ANY of them is allowed.
+        if (allowed(r.h, r.k, r.l) ||
+            (Array.isArray(r.coincident) && r.coincident.some(c => allowed(c.h, c.k, c.l)))) mask[g] = 1;
     }
     // Outside the measured window nothing is observable, so nothing there may
     // distinguish two rule sets. Clearing those bits is what makes the merge
@@ -363,27 +371,33 @@ function sgWilsonContext(frame, data, state, system) {
     // on sgHolohedryWeight for why multiplicity alone under-values exactly the
     // axial reflections that carry the screw-axis evidence.
     const grpMult = new Float64Array(frame.nGroups);
+    const lineWeight = (h, k, l) => SG_USE_EPSILON_WEIGHT ? sgHolohedryWeight(h, k, l, system) : sgMultiplicity(h, k, l, system);
     for (let i = 0; i < frame.refl.length; i++) {
         const r = frame.refl[i];
-        grpMult[frame.groupOf[i]] += SG_USE_EPSILON_WEIGHT
-            ? sgHolohedryWeight(r.h, r.k, r.l, system)
-            : sgMultiplicity(r.h, r.k, r.l, system);
+        grpMult[frame.groupOf[i]] += lineWeight(r.h, r.k, r.l);
+        // Two families on one line weigh as two (see the note above the function).
+        if (Array.isArray(r.coincident)) for (const c of r.coincident) grpMult[frame.groupOf[i]] += lineWeight(c.h, c.k, c.l);
     }
 
     // pair observed peaks with groups, and correct their heights
+    const z = Number.isFinite(frame.zero) ? frame.zero : 0;
     const pts = [];
     let minHeight = Infinity;
     for (const p of state.peaks_sorted_by_q) {
         const hgt = p.height;
         if (!(typeof hgt === 'number' && isFinite(hgt) && hgt > 0)) continue;
-        const j = binarySearchClosest(frame.qs, p.q);
-        const tol = qToleranceAtQ(p.q, wl, data.tth_error);
-        if (!(Math.abs(frame.qs[j] - p.q) < tol)) continue;      // unindexed: keep it out of the fit
+        const tc = isFinite(p.tth) ? p.tth - z : NaN;
+        if (z !== 0 && !(tc > 0 && tc < 180)) continue;
+        const qp = z !== 0 ? (4 * Math.sin(tc * RAD / 2) ** 2) / (wl * wl) : p.q;
+        if (!isFinite(qp)) continue;
+        const j = binarySearchClosest(frame.qs, qp);
+        const tol = qToleranceAtQ(qp, wl, data.tth_error);
+        if (!(Math.abs(frame.qs[j] - qp) < tol)) continue;      // unindexed: keep it out of the fit
         const g = frame.groupOf[j];
         const m = grpMult[g] || 1;
-        const lp = sgLorentzPol(p.tth);
+        const lp = sgLorentzPol(z !== 0 ? tc : p.tth);
         if (!lp) continue;
-        pts.push({ s2: p.q / 4, h: hgt, mlp: m * lp, q: p.q });
+        pts.push({ s2: qp / 4, h: hgt, mlp: m * lp, q: qp });
         if (hgt < minHeight) minHeight = hgt;
     }
     if (pts.length < SG_WILSON_MIN_PEAKS || !isFinite(minHeight)) return null;
@@ -719,9 +733,9 @@ function sgIndexingStats(cell, data, state, allowed, ictx, preRefl, wilson) {
         const gm = new Float64Array(nG);
         for (let j = 0; j < nL; j++) {
             const r = refl[j];
-            gm[grp.groupOf[j]] += SG_USE_EPSILON_WEIGHT
-                ? sgHolohedryWeight(r.h, r.k, r.l, cell.system)
-                : sgMultiplicity(r.h, r.k, r.l, cell.system);
+            const lineWeight = (h, k, l) => SG_USE_EPSILON_WEIGHT ? sgHolohedryWeight(h, k, l, cell.system) : sgMultiplicity(h, k, l, cell.system);
+            gm[grp.groupOf[j]] += lineWeight(r.h, r.k, r.l);
+            if (Array.isArray(r.coincident)) for (const c of r.coincident) gm[grp.groupOf[j]] += lineWeight(c.h, c.k, c.l);
         }
         groupMult = (g) => gm[g] || 1;
     }
@@ -848,7 +862,7 @@ function sgIndexingStats(cell, data, state, allowed, ictx, preRefl, wilson) {
     }
 
     // Same window as the merge: the scanned range, not the observed span.
-    const win = sgMeasuredWindow(data, state);
+    const win = sgMeasuredWindow(data, state, z);
     const qLo = win.qLo, qHi = win.qHi;
 
     let nInformative = 0, nClean = 0, nAllowedInRange = 0, nAllowedObserved = 0, nLines = 0;

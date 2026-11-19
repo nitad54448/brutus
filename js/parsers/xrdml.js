@@ -34,6 +34,12 @@
         const intensity = numberList(intensityNode.textContent);
         if (intensity.length === 0) throw new Error("XRDML file contains no intensity points.");
         const notes = blocks.length > 1 ? [`XRDML: this file holds ${blocks.length} scans; only the first 2θ scan was loaded.`] : [];
+        // <counts> are the detector counts as recorded; with an automatic
+        // attenuator the file also lists the factor of each point. They are
+        // loaded as stored, and said to be.
+        if (!scope.querySelector('intensities') && scope.querySelector('beamAttenuationFactors')) {
+            notes.push('XRDML: the scan records beam attenuation factors; the stored counts were loaded without applying them.');
+        }
         const finish = (tth) => notes.length ? { tth, intensity, radiation, notes } : { tth, intensity, radiation };
 
         const positionsNode = scope.querySelector('positions[axis="2Theta"]');

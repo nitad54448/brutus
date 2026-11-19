@@ -29,7 +29,6 @@ let solutions = [];
 let displayedSolutions = [];
 let selectedSolution = null;
 let currentHklList = [];
-let foundSolutionMap = new Map();
 let xrdChart;
 let isIndexing = false;
 let gpuStopSignal = { stop: false };
@@ -59,6 +58,18 @@ const recordIndexingFailure = (message, token) => {
     showStatus(`Search incomplete: ${message}`, 'error', 10000);
 };
 let sortState = { column: 'm20', direction: 'desc' };
+// One writer for the sort: the state AND the selector that shows it. Resetting
+// only the state left the selector saying "Volume" over an M(20)-ordered list.
+const setSolutionSort = (column, direction) => {
+    sortState = { column, direction };
+    const select = (typeof document !== 'undefined' && document.getElementById) ? document.getElementById('solutions-sort') : null;
+    if (select) select.value = `${column}:${direction}`;
+};
+// Solutions that reached the list during the current run (handleNewSolution).
+// `solutions` survives across runs, so its length says nothing about this one.
+let runSolutionCount = 0;
+// Set by startIndexing() until its search really begins; see abortActiveIndexing().
+let pendingProvenanceRestore = null;
 let workerURL = null;
 // In-run reservoir size. This used to be 50/40, which meant any cell outside
 // the top 40 by M20 *at the moment it arrived* was destroyed before
@@ -74,6 +85,12 @@ const PRUNE_TO_COUNT = BRUTUS_LIMITS.solutions.reservoirTrim; // Prune down to t
 // so the number of RENDERED rows is what actually costs time -- not the
 // number retained. Keep the display at the old order of magnitude.
 const MAX_DISPLAYED_SOLUTIONS = BRUTUS_LIMITS.solutions.displayCount;
+// What the Solutions tab lists. The cap is there for the per-frame rebuild
+// DURING a run only. Applied afterwards as well, it hid the row the final
+// sieve had deliberately kept beyond the cap (the ≡ partner of a pair), and
+// any cell added by Convert, Refine or Test Space Group to a full list: still
+// counted and saved, but impossible to open and missing from the report.
+const listedSolutions = () => isIndexing ? solutions.slice(0, MAX_DISPLAYED_SOLUTIONS) : solutions.slice();
 // 1. Declare the throttle flag right above the function
 let isTableUpdateScheduled = false;
 let calculatedBackground = [];

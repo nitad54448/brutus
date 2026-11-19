@@ -4,7 +4,11 @@
 // Classic script, loaded in order by index.html (see the list there); its
 // top-level names are shared with the other app scripts.
 
-    const detectAndParseFile = (fileName, fileContent) => {
+    const detectAndParseFile = (fileName, rawContent) => {
+        // One line-ending convention for every reader. A CR-only file (old Mac,
+        // some instrument exports) is otherwise a single "line" and loads as a
+        // one-point pattern with no error.
+        const fileContent = String(rawContent).replace(/\r\n?/g, '\n');
         const name = fileName.toLowerCase();
         const lines = fileContent.trim().split(/\r?\n/);
         const firstLine = lines.length > 0 ? lines[0].trim() : '';
@@ -23,15 +27,23 @@
                 parser: parseBrukerXmlFile
             },
             { // UXD
-                test: (name, content, firstLine) => name.endsWith('.uxd') || firstLine.startsWith('_FILEVERSION'),
+                // _FILEVERSION need not be the first line: converted files open with ';' comments.
+                test: (name, content, firstLine) => name.endsWith('.uxd') || firstLine.startsWith('_FILEVERSION') ||
+                    /^\s*_FILEVERSION\s*=/m.test(content.substring(0, BRUTUS_LIMITS.parsers.formatSniffChars)),
                 parser: parseUxdFile
             },
             { // Rigaku RAS
                 test: (name, content, firstLine, upper) => name.endsWith('.ras') || upper.includes('*RAS_HEADER_START'),
                 parser: parseRigakuRasFile
             },
-            { // Philips UDF/RD/SD
-                test: (name) => name.endsWith('.udf') || name.endsWith('.rd') || name.endsWith('.sd'),
+            { // Philips UDF (text). The .rd and .sd files of the same instruments are
+              // BINARY: they used to be handed to the UDF reader and came back as
+              // "No [Data] section found", which names neither the format nor the way out.
+                test: (name) => name.endsWith('.rd') || name.endsWith('.sd'),
+                parser: () => { throw new Error('Philips .rd and .sd files are binary and are not read. Export the scan as .udf, .xrdml or two-column text.'); }
+            },
+            {
+                test: (name) => name.endsWith('.udf'),
                 parser: parsePhilipsUdfFile
             },
             { // GSAS raw data: STD / ESD / FXY / FXYE (the BANK line says which)

@@ -43,7 +43,7 @@ for (const [n,v] of gates) console.log(`  ${v?'ok  ':'FAIL'} loader gate: ${n}`)
 // 2. every field the crystallography code dereferences
 const need = { group: ['number','standard_symbol','crystal_system','point_group',
                        'centrosymmetric','settings'],
-               setting: ['symbol','hall','centering','t_den','ops','conditions'] };
+               setting: ['setting_id','symbol','hm','description','hall','centering','t_den','ops','conditions'] };
 let miss = [];
 for (const g of Object.values(db.space_groups)) {
   for (const f of need.group) if (!(f in g)) miss.push(`group.${f}`);

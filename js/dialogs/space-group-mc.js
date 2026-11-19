@@ -207,11 +207,16 @@ const sgRowHtml = (r, ctx) => {
     // Hard violations are the ones that count against the row; soft ones
     // (Ka2 / weak / ambiguous) are shown in parentheses so the user can see
     // them without them silently deciding the ranking.
+    // The count that RANKS the row is the one left after the impurity
+    // allowance (nHardEff); the lines the allowance took are shown beside it,
+    // so a row with "1" here is never one the table treats as having none.
     const soft = (r.violations || 0) - (r.hardViolations || 0);
+    const hardRaw = r.hardViolations || 0;
+    const hardEff = Number.isFinite(r.nHardEff) ? r.nHardEff : hardRaw;
     const violTxt = r.error ? '-'
-        : `${r.hardViolations || 0}` + (soft > 0 ? ` (+${soft})` : '');
+        : `${hardEff}` + (hardRaw > hardEff ? ` [${hardRaw - hardEff} imp.]` : '') + (soft > 0 ? ` (+${soft})` : '');
 
-    return `<tr class="${cls.join(' ')}" data-sig="${r.sig}" title="${conds}">` +
+    return `<tr class="${cls.join(' ')}" data-sig="${r.sig}" title="${conds}" tabindex="0" aria-selected="${r.sig === ctx.selectedSig}">` +
            `<td title="${(r.mergedLabels || []).join(' \u2261 ')}">${r.label}</td>` +
            `<td class="sg-groups">${groupsHtml}</td>` +
            `<td>${r.error ? '-' : (r.nLines ?? '-')}</td>` +
@@ -238,7 +243,14 @@ const sgRenderRows = (impAllowance) => {
         selectedMemberIdx: sgSelectedMemberIdx
     };
     const displayed = sgSortForDisplay(ranked);
+    // The rows are rebuilt: a row that held the keyboard focus gets it back.
+    const focusedRow = document.activeElement && sgTbody.contains(document.activeElement) ? document.activeElement.closest('tr') : null;
+    const focusedSig = focusedRow ? focusedRow.dataset.sig : null;
     sgTbody.innerHTML = displayed.map(r => sgRowHtml(r, ctx)).join('');
+    if (focusedSig !== null) {
+        const again = [...sgTbody.querySelectorAll('tr')].find(tr => tr.dataset.sig === focusedSig);
+        if (again) again.focus();
+    }
     const sel = sgRows.find(r => r.sig === sgSelectedSig);
     sgAddBtn.disabled = sgRunning || !(sel && sel.cell && !sel.error);
     // mark the sorted column in the header
@@ -247,6 +259,7 @@ const sgRenderRows = (impAllowance) => {
         const k = th.dataset.sort;
         th.classList.toggle('sg-sorted', k === sgSortKey);
         th.classList.toggle('sg-asc', k === sgSortKey && sgSortDir > 0);
+        th.setAttribute('aria-sort', k === sgSortKey ? (sgSortDir > 0 ? 'ascending' : 'descending') : 'none');
     });
 };
 sgTbody.addEventListener('click', (e) => {
@@ -264,6 +277,37 @@ sgTbody.addEventListener('click', (e) => {
     }
     sgRenderRows(getImpurityPeaks());
 });
+// The same by keyboard. Without it the scan could be run but no row could be
+// selected, so "Add as solution" never became available: Enter or Space
+// selects the focused row, the arrows move between rows, and Left / Right
+// choose among the space groups of the selected class.
+sgTbody.addEventListener('keydown', (e) => {
+    const tr = e.target.closest('tr');
+    if (!tr || e.target !== tr) return;
+    if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        if (sgSelectedSig !== tr.dataset.sig) { sgSelectedSig = tr.dataset.sig; sgSelectedMemberIdx = 0; }
+        sgRenderRows(getImpurityPeaks());
+    } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        const next = e.key === 'ArrowDown' ? tr.nextElementSibling : tr.previousElementSibling;
+        if (next) next.focus();
+    } else if ((e.key === 'ArrowRight' || e.key === 'ArrowLeft') && sgSelectedSig === tr.dataset.sig) {
+        const row = sgRows.find(r => r.sig === sgSelectedSig);
+        const n = row && row.members ? row.members.length : 0;
+        if (n > 1) {
+            e.preventDefault();
+            sgSelectedMemberIdx = (sgSelectedMemberIdx + (e.key === 'ArrowRight' ? 1 : n - 1)) % n;
+            sgRenderRows(getImpurityPeaks());
+        }
+    }
+});
+document.querySelector('#sg-table thead').addEventListener('keydown', (e) => {
+    const th = e.target.closest('th');
+    if (!th || !th.dataset.sort || (e.key !== 'Enter' && e.key !== ' ')) return;
+    e.preventDefault();
+    th.click();
+});
 // Click a header to re-sort; click the same one again to reverse it.
 document.querySelector('#sg-table thead').addEventListener('click', (e) => {
     const th = e.target.closest('th');
@@ -279,7 +323,7 @@ document.getElementById('ctx-sg').addEventListener('click', () => {
     const parent = ctxTargetSolution();
     if (!parent) return;
     if (typeof sgExtinctionClasses !== 'function' || typeof monteCarloRefineCell !== 'function') {
-        showStatus('Space-group MC is unavailable (crystallography scripts not loaded).', 'error', 5000);
+        showStatus('Test Space Group is unavailable (crystallography scripts not loaded).', 'error', 5000);
         return;
     }
     if (!spaceGroupData || !spaceGroupData.space_groups) {
@@ -305,7 +349,7 @@ document.getElementById('ctx-sg').addEventListener('click', () => {
     sgRunBtn.textContent = 'Run scan';
     sgSay('', false);
     document.getElementById('sg-title').textContent =
-        `Space Group MC - ${parent.system}, a=${parent.a.toFixed(4)}` +
+        `Test Space Group - ${parent.system}, a=${parent.a.toFixed(4)}` +
         (parent.b ? `, b=${parent.b.toFixed(4)}` : '') +
         (parent.c ? `, c=${parent.c.toFixed(4)}` : '');
     sgReturnFocus = document.activeElement;
@@ -344,6 +388,14 @@ sgRunBtn.addEventListener('click', () => {
 
     const inp = sgBuildInputs();
     if (inp.error) { sgSay(inp.error, true); return; }
+    // Outside the search limits no class can be refined: every row would keep
+    // the unrefined cell, without a word.
+    if (typeof cellWithinPhysicalLimits === 'function' && !cellWithinPhysicalLimits(parent, inp.data)) {
+        sgSay(`This cell (V = ${Number(parent.volume || 0).toFixed(1)} Å³) is outside the search limits (Max Volume ` +
+              `${inp.data.max_volume} Å³, or an axis or angle out of range), so it cannot be refined under each class. ` +
+              `Raise Max Volume on the Indexing tab.`, true);
+        return;
+    }
     sgScoreOpts = { system: parent.system, refineZero: inp.rz };
 
     let classes;
@@ -568,7 +620,19 @@ sgAddBtn.addEventListener('click', () => {
     // A sieve pair mark (js/indexing/solutions.js) belongs to the parent row,
     // not to a cell derived from it.
     delete child._symAlt; delete child._symAltOf;
+    // When the row's cell is the unmoved base it is a shallow copy of the
+    // parent, sharing the parent's attached space-group LIST (removing a group
+    // from the child spliced the parent's) and carrying its chosen simulation
+    // group and provenance -- which the pdCIF export then preferred over the
+    // class just determined.
+    for (const key of ['spaceGroup', 'spaceGroups', 'simSG', 'convertedFrom', 'mcPolished', 'mcFrom', 'sgEvidence', 'idx_20', 'idx_all']) delete child[key];
     child.system = parent.system;
+    // The scan runs on a copy without the lattice flag, so that every class is
+    // tested on the full line list. A cell taken from an R class IS an R cell:
+    // without the flag its ticks, badge and any later refinement treated it as
+    // primitive hexagonal, against an M(20) computed on R lines only.
+    if (row.centering === 'R' && parent.system === 'hexagonal') child.lattice = 'R';
+    else delete child.lattice;
     child._fitContext = `sg-mc:${row.sig}:${Date.now()}`;
     // Provenance: which hypothesis produced this cell. The cell was refined
     // against the restricted line list, so it is only meaningful alongside
@@ -604,7 +668,7 @@ sgAddBtn.addEventListener('click', () => {
     const parentIdx = solutions.indexOf(sgParentSource || parent);
     if (parentIdx >= 0) solutions.splice(parentIdx, 0, child);
     else solutions.push(child);
-    displayedSolutions = solutions.slice(0, MAX_DISPLAYED_SOLUTIONS);
+    displayedSolutions = listedSolutions();
     applySolutionSelection(child);
     updateSolutionsTable();
     hideSgOverlay();

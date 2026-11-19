@@ -12,12 +12,15 @@ if (solutionsSortSelect) solutionsSortSelect.addEventListener('change', () => {
     sortSolutions();
     // A COPY, not an alias: handleNewSolution rebinds `solutions` when pruning,
     // which would leave an aliased displayedSolutions pointing at a stale array.
-    displayedSolutions = solutions.slice(0, MAX_DISPLAYED_SOLUTIONS);
+    displayedSolutions = listedSolutions();
     updateSolutionsTable();
 });
 // New function to centralize updates (Throttled with requestAnimationFrame)
 const handleNewSolution = (newSolution, runToken = indexingRunToken, fitContext = null) => {
 if (runToken !== indexingRunToken || !newSolution || !newSolution.system) return;
+// Counted before the duplicate test: an identical re-run drops its finds as
+// equal duplicates, and it still found them.
+runSolutionCount++;
 
 // Stamp the producing run. `solutions` is deliberately NOT cleared between
 // runs, so the array mixes cells found under the current peak set /
@@ -49,6 +52,11 @@ if (solKey) {
         isDuplicate = true;
         if (newSolution.m20 > solutions[dupIdx].m20) {
             const replaced = solutions[dupIdx];
+            // What the user attached to the row goes with the cell, not with
+            // the copy of it that happened to score lower.
+            for (const key of ['spaceGroups', 'simSG']) {
+                if (replaced[key] != null && newSolution[key] == null) newSolution[key] = replaced[key];
+            }
             solutions[dupIdx] = newSolution;   // keep the better copy
             // The open solution follows its better copy; otherwise the
             // selection would point at a cell that is no longer listed.
@@ -99,7 +107,7 @@ if (!isTableUpdateScheduled) {
             // Re-Sync the ledger. Only the leading slice is rendered; row
             // click-handlers index into displayedSolutions, and the slice
             // preserves order, so indices stay aligned.
-            displayedSolutions = solutions.slice(0, MAX_DISPLAYED_SOLUTIONS);
+            displayedSolutions = listedSolutions();
 
             // Rebuild the DOM table (now capped at browser refresh rate, ~60Hz)
             updateSolutionsTable();
@@ -216,7 +224,16 @@ const selectWithSystemReserve = (ranked, cap) => {
     for (const s of ranked) { if (chosen.size >= cap) break; chosen.add(s); }
     return ranked.filter(s => chosen.has(s));
 };
-const applyFinalSieve = (candidates) => {
+// What the last sieve did, for the caller's log and final message:
+// { discarded, pairs, capped }.
+let lastSieveReport = null;
+// Options:
+//   quiet           no status message (the sieve is also used to pick the
+//                   post-processing parents, where nothing leaves the list)
+//   mark            write the ≡ pair marks on the cells (false for that same use)
+//   currentContext  _fitContext of the run that just finished: its cells take
+//                   the result cap first, cells of earlier runs fill what is left
+const applyFinalSieve = (candidates, { quiet = false, mark = true, currentContext = null } = {}) => {
     const valid = candidates.filter(s => s && Number.isFinite(s.volume) &&
         s.volume > 0 && Number.isFinite(s.m20) && s.m20 > 0);
     // Compare best-first: an equivalent cell is never kept twice, and a
@@ -231,8 +248,15 @@ const applyFinalSieve = (candidates) => {
         return comparisons.get(cell);
     };
     // Pair marks from an earlier sieve are stale: rows come and go between runs.
-    for (const s of valid) { delete s._symAlt; delete s._symAltOf; }
+    if (mark) for (const s of valid) { delete s._symAlt; delete s._symAltOf; }
     const pairs = [];                 // [more symmetric cell, better-fitting lower-symmetry cell]
+    // kept cell -> the best-fitting cell it displaced, directly or through the
+    // cells it replaced. Without it the "more than twice as well" rule was only
+    // ever applied to the survivor one step down: orthorhombic 100, tetragonal
+    // 60, cubic 35 kept the cubic cell alone, although orthorhombic 100 against
+    // cubic 35 directly keeps both. The outcome must not depend on whether an
+    // intermediate description happened to be found.
+    const bestBelow = new Map();
     for (const candidate of valid) {
         // Every kept cell describing the same lattice, not just the first: a
         // cubic cell can match both a pseudo-cubic tetragonal one (same
@@ -252,7 +276,7 @@ const applyFinalSieve = (candidates) => {
             if (sameVolume && equivalentLattices(comparison(best), comparison(candidate))) {
                 // `best` has the higher M(20) (sorted). Both count the same
                 // calculated lines, so the figures compare like with like.
-                matches.push({ i, kind: rank(candidate) <= rank(best) ? 'dup'
+                matches.push({ i, comparable: true, kind: rank(candidate) <= rank(best) ? 'dup'
                     : (best.m20 <= SIEVE_SYMMETRY_M20_RATIO * candidate.m20 ? 'replace' : 'alt') });
             } else if (rhombohedralIsCubic(best, candidate) || rhombohedralIsCubic(candidate, best)) {
                 // Same lattice, cubic or rhombohedral description: keep the
@@ -264,6 +288,15 @@ const applyFinalSieve = (candidates) => {
         if (!matches.length) { kept.push(candidate); continue; }
         if (matches.some(m => m.kind === 'dup')) continue;
         const replaced = new Set(matches.filter(m => m.kind === 'replace').map(m => kept[m.i]));
+        // The best fit among what this candidate displaces through cells whose
+        // M(20) compares with its own (not an R cell replaced by a cubic one).
+        let displacedBest = null;
+        for (const m of matches) {
+            if (m.kind !== 'replace' || !m.comparable) continue;
+            for (const c of [kept[m.i], bestBelow.get(kept[m.i])]) {
+                if (c && (!displacedBest || c.m20 > displacedBest.m20)) displacedBest = c;
+            }
+        }
         const partners = matches.filter(m => m.kind === 'alt').map(m => kept[m.i]);
         // A lower-symmetry description fits clearly better. It stays, and
         // the more symmetric one is listed with it: the user decides.
@@ -273,9 +306,18 @@ const applyFinalSieve = (candidates) => {
             // was compared with each kept cell itself and has its own pairs:
             // inheriting would be wrong for an R cell, whose sieve partner has
             // the hexagonal cell's volume, not the cubic one's.
-            const at = kept.findIndex(k => replaced.has(k));
+            let at = kept.findIndex(k => replaced.has(k));
             kept[at] = candidate;
-            for (let i = kept.length - 1; i >= 0; i--) if (i !== at && replaced.has(kept[i])) kept.splice(i, 1);
+            for (let i = kept.length - 1; i >= 0; i--) if (i !== at && replaced.has(kept[i])) { kept.splice(i, 1); if (i < at) at--; }
+            if (displacedBest && !replaced.has(displacedBest) &&
+                displacedBest.m20 > SIEVE_SYMMETRY_M20_RATIO * candidate.m20) {
+                // A cell displaced earlier in the chain fits more than twice as
+                // well as this candidate: it comes back, beside it.
+                kept.splice(at + 1, 0, displacedBest);
+                pairs.push([candidate, displacedBest]);
+            } else if (displacedBest) {
+                bestBelow.set(candidate, displacedBest);
+            }
         } else {
             kept.splice(kept.indexOf(partners[0]) + 1, 0, candidate);   // next to its partner
         }
@@ -283,19 +325,28 @@ const applyFinalSieve = (candidates) => {
     // Mark the pairs that survived on both cells.
     const inKept = new Set(kept);
     const keptPairs = pairs.filter(([hi, lo]) => inKept.has(hi) && inKept.has(lo));
-    for (const [hi, lo] of keptPairs) {
+    if (mark) for (const [hi, lo] of keptPairs) {
         (hi._symAltOf = hi._symAltOf || []).push(symPairSummary(lo));
         (lo._symAlt = lo._symAlt || []).push(symPairSummary(hi));
     }
     const nPairs = new Set(keptPairs.map(([hi]) => hi)).size;
     const discarded = valid.length - kept.length;
-    if (discarded || nPairs) {
-        showStatus((discarded ? `Sieve discarded ${discarded} equivalent solution(s).` : '') +
-                   (nPairs ? `${discarded ? ' ' : ''}${nPairs} cell(s) kept beside a lower-symmetry ` +
-                             `description that fits better (marked ≡): choose between them.` : ''), 'success');
+    // Final result cap, which never keeps one of a pair without the other.
+    // Merits of different input data do not compare (see above), so the run
+    // that just finished is ranked by itself and takes the cap first; a full
+    // list from an earlier run used to be able to cut every one of its cells.
+    let out;
+    const current = currentContext === null ? [] : kept.filter(s => s._fitContext === currentContext);
+    if (current.length && current.length < kept.length) {
+        const chosen = new Set(selectWithSystemReserve(current, FINAL_SOLUTION_CAP));
+        for (const s of kept) {
+            if (chosen.size >= FINAL_SOLUTION_CAP) break;
+            chosen.add(s);
+        }
+        out = kept.filter(s => chosen.has(s));
+    } else {
+        out = selectWithSystemReserve(kept, FINAL_SOLUTION_CAP);
     }
-    // Existing final result cap, which never keeps one of a pair without the other.
-    const out = selectWithSystemReserve(kept, FINAL_SOLUTION_CAP);
     const inOut = new Set(out);
     for (let grew = true; grew; ) {
         grew = false;
@@ -303,6 +354,15 @@ const applyFinalSieve = (candidates) => {
             const add = inOut.has(hi) ? lo : hi;
             out.push(add); inOut.add(add); grew = true;
         }
+    }
+    const capped = kept.length - out.length;
+    lastSieveReport = { discarded, pairs: nPairs, capped };
+    if (!quiet && (discarded || nPairs || capped)) {
+        const parts = [];
+        if (discarded) parts.push(`Sieve discarded ${discarded} equivalent solution(s).`);
+        if (nPairs) parts.push(`${nPairs} cell(s) kept beside a lower-symmetry description that fits better (marked ≡): choose between them.`);
+        if (capped) parts.push(`${capped} further distinct cell(s) dropped by the ${FINAL_SOLUTION_CAP}-solution cap (lowest M(20) first).`);
+        showStatus(parts.join(' '), 'success');
     }
     return out;
 };
@@ -419,12 +479,31 @@ const solutionBodyHtml = (sol) => {
     const b = sol.b ?? sol.a, c = sol.c ?? sol.a;
     const al = sol.alpha ?? 90, be = sol.beta ?? 90, ga = sol.gamma ?? (sol.system === 'hexagonal' ? 120 : 90);
     const row = (k, v, cls = '') => `<dt>${k}</dt><dd${cls ? ` class="${cls}"` : ''}>${v}</dd>`;
+    // A refined parameter is written with its standard deviation, 7.4971(3),
+    // as in the report; one fixed by the symmetry (or a cell with no fit
+    // behind it) is written plainly.
+    const err = (sol.errors && typeof sol.errors === 'object') ? sol.errors : {};
+    const esd = (value, sigma, places) => (typeof formatWithError === 'function' && Number.isFinite(sigma) && sigma > 0)
+        ? formatWithError(value, sigma) : value.toFixed(places);
+    const fin = (v) => typeof v === 'number' && Number.isFinite(v);
+    // An axis tied to a by the symmetry carries a's standard deviation, so
+    // the three are written to the same number of digits.
+    const sB = fin(err.s_b) ? err.s_b : (['cubic', 'tetragonal', 'hexagonal'].includes(sol.system) ? err.s_a : undefined);
+    const sC = fin(err.s_c) ? err.s_c : (sol.system === 'cubic' ? err.s_a : undefined);
+    const n20 = fin(sol.n_20) ? sol.n_20 : 20;
+    // What the figures of merit were computed on, and the fit to every peak.
+    const merit = `M(${n20}) ${sol.m20.toFixed(2)}` + (fin(sol.fN_20) ? ` &middot; F(${n20}) ${sol.fN_20.toFixed(1)}` : '');
+    const meritAll = (fin(sol.n_all) && sol.n_all > n20 && fin(sol.m_all))
+        ? `M(${sol.n_all}) ${sol.m_all.toFixed(2)}` + (fin(sol.fN_all) ? ` &middot; F(${sol.n_all}) ${sol.fN_all.toFixed(1)}` : '') : '';
     return '<dl class="sol-dl">' +
         row('Symmetry', escapeSolutionHtml(sol.system) + (sol.lattice === 'R' ? ', R lattice (hexagonal axes)' : '')) +
-        row('Cell', `a ${sol.a.toFixed(4)}, b ${b.toFixed(4)}, c ${c.toFixed(4)} Å<br>α ${al.toFixed(3)}, β ${be.toFixed(3)}, γ ${ga.toFixed(3)}°`) +
+        row('Cell', `a ${esd(sol.a, err.s_a, 4)}, b ${esd(b, sB, 4)}, c ${esd(c, sC, 4)} Å<br>α ${esd(al, err.s_alpha, 3)}, β ${esd(be, err.s_beta, 3)}, γ ${esd(ga, err.s_gamma, 3)}°`) +
         row('Volume', `${sol.volume.toFixed(2)} Å³`) +
-        row('M(20)', sol.m20.toFixed(2)) +
-        (sol.zero_correction ? row('Zero', `${sol.zero_correction.toFixed(4)}°`) : '') +
+        row('Merit', merit) +
+        (meritAll ? row('All peaks', meritAll, 'sol-fom') : '') +
+        (fin(sol.idx_20) ? row('Indexed', `${sol.idx_20} of the first ${n20}` +
+            (fin(sol.idx_all) && fin(sol.n_all) && sol.n_all > n20 ? `, ${sol.idx_all} of all ${sol.n_all}` : '') + ' peaks') : '') +
+        (sol.zero_correction ? row('Zero', `${esd(sol.zero_correction, err.s_zero, 4)}°`) : '') +
         row('Niggli', niggliText(sol)) +
         row('Space groups', solutionSGHtml(sol)) +
         '</dl>';
@@ -434,9 +513,15 @@ const solutionSummaryHtml = (sol) => {
         cubic: s => `a ${s.a.toFixed(3)}`,
         tetragonal: s => `a ${s.a.toFixed(3)}, c ${s.c.toFixed(3)}`,
         hexagonal: s => `a ${s.a.toFixed(3)}, c ${s.c.toFixed(3)}`,
-    })[sol.system] || (s => `${s.a.toFixed(2)}, ${(s.b ?? s.a).toFixed(2)}, ${(s.c ?? s.a).toFixed(2)}`))(sol);
-    return `<span class="sol-sys">${escapeSolutionHtml(sol.system)}</span><span class="sol-cell">${cellText}</span>` +
-        `<span class="sol-v">V ${sol.volume.toFixed(0)}</span><span class="sol-m">M20 ${sol.m20.toFixed(1)}</span>${solutionBadges(sol)}`;
+    })[sol.system] || (s => `${s.a.toFixed(3)}, ${(s.b ?? s.a).toFixed(3)}, ${(s.c ?? s.a).toFixed(3)}`))(sol);
+    // The angles that are free: a monoclinic or triclinic row without them
+    // cannot be told from an orthorhombic one, or from its neighbours.
+    const ang = (v, d) => (typeof v === 'number' && Number.isFinite(v)) ? v.toFixed(d) : '?';
+    const angles = sol.system === 'monoclinic' ? `<span class="sol-ang">β ${ang(sol.beta, 2)}°</span>`
+        : sol.system === 'triclinic' ? `<span class="sol-ang">α ${ang(sol.alpha, 1)} β ${ang(sol.beta, 1)} γ ${ang(sol.gamma, 1)}°</span>` : '';
+    const nMerit = (typeof sol.n_20 === 'number' && Number.isFinite(sol.n_20)) ? sol.n_20 : 20;
+    return `<span class="sol-sys">${escapeSolutionHtml(sol.system)}</span><span class="sol-cell">${cellText}</span>${angles}` +
+        `<span class="sol-v">V ${sol.volume.toFixed(0)}</span><span class="sol-m">M(${nMerit}) ${sol.m20.toFixed(1)}</span>${solutionBadges(sol)}`;
 };
 const updateSolutionsTable = () => {
     const html = displayedSolutions.map((sol, index) => {

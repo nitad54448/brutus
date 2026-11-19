@@ -109,23 +109,75 @@ resizer.addEventListener('mousedown', (e) => { e.preventDefault(); document.body
     const upHandler = () => { document.body.style.cursor = 'default'; window.removeEventListener('mousemove', moveHandler); window.removeEventListener('mouseup', upHandler); };
     window.addEventListener('mousemove', moveHandler); window.addEventListener('mouseup', upHandler);
 });
-ui.chartCanvas.addEventListener('contextmenu', e => { e.preventDefault(); if (xrdChart) { xrdChart.resetZoom('none'); updateAllMarkers(); } });
+// Back to the whole selected range: right-click on the plot, or the Reset view
+// button of the tool strip (a right-click is not discoverable, and a touch
+// screen has none).
+const resetPlotView = () => { if (xrdChart) { xrdChart.resetZoom('none'); updateAllMarkers(); } };
+ui.chartCanvas.addEventListener('contextmenu', e => { e.preventDefault(); resetPlotView(); });
+{
+    const resetButton = (typeof document !== 'undefined' && document.getElementById) ? document.getElementById('reset-view') : null;
+    if (resetButton && typeof resetButton.addEventListener === 'function') resetButton.addEventListener('click', resetPlotView);
+}
+// Where the pointer went down: a click that ends a drag (a zoom box, a pan) is
+// not a request to add a peak.
+let plotPointerDown = null;
+if (typeof ui.chartCanvas.addEventListener === 'function') {
+    ui.chartCanvas.addEventListener('pointerdown', (e) => { plotPointerDown = { x: e.clientX, y: e.clientY }; });
+}
+{
+    const panToggle = (typeof document !== 'undefined' && document.getElementById) ? document.getElementById('mode-pan') : null;
+    if (panToggle && typeof panToggle.addEventListener === 'function') panToggle.addEventListener('change', () => {
+        if (!xrdChart) return;
+        const zoom = xrdChart.options.plugins.zoom;
+        zoom.pan.modifierKey = panToggle.checked ? null : 'alt';
+        zoom.zoom.drag.enabled = !panToggle.checked;
+        xrdChart.update('none');
+    });
+}
 ui.chartCanvas.addEventListener('click', (e) => {
-    if (isIndexing || !e.ctrlKey || !xrdChart) return;
+    const addMode = typeof plotAddPeakMode === 'function' && plotAddPeakMode();
+    if (isIndexing || !(e.ctrlKey || addMode) || !xrdChart) return;
+    if (!e.ctrlKey && plotPointerDown && Number.isFinite(e.clientX) &&
+        Math.hypot(e.clientX - plotPointerDown.x, e.clientY - plotPointerDown.y) > 5) return;
     const tthRaw = tthFromEvent(e);
     if (tthRaw === null) return;
     // Shift is the deliberate escape hatch from snapping.
     const hit = e.shiftKey ? null : resolveSnap(tthRaw, ui.snapMode.value);
     const tth = Math.max(1e-4, hit ? hit.tth : tthRaw);
 
+    // Snapping twice near one maximum used to add the same peak twice, next
+    // to the detected one: three entries for one line, all sent to indexing.
+    // The window stays below the K-alpha1/K-alpha2 split wherever that is
+    // resolved, so a missed K-alpha2 shoulder can still be added; Shift (no
+    // snapping) also bypasses it.
+    if (!e.shiftKey) {
+        const tthErr = typeof getTthError === 'function' ? getTthError() : 0.02;
+        const tooClose = Math.min(0.05, Math.max(0.02, tthErr));
+        const existing = pickedPeaks.findIndex(p => Math.abs(p.tth - tth) < tooClose);
+        if (existing !== -1) {
+            selectedPeakIndex = existing;
+            updatePeakTable(); updateAllMarkers();
+            showStatus(`A peak is already listed at ${pickedPeaks[existing].tth.toFixed(3)}\u00B0 ` +
+                       `(${Math.abs(pickedPeaks[existing].tth - tth).toFixed(3)}\u00B0 away). Shift+Ctrl+Click adds one regardless.`, 'info', 5000);
+            return;
+        }
+    }
+
     // A hand-added peak needs a height like any other: the space-group
     // analysis uses it to separate a weak reflection from a strong one, and
     // a peak inserted without one reads back as undefined and is scored as
     // though it had no intensity at all.
-    let height = (hit && typeof hit.height === 'number') ? hit.height : 0;
-    if (!height) {
+    // Always read from the data at the final position: a snap to the data
+    // reports the GROSS intensity, which is not what the peak list holds.
+    let height = 0;
+    {
         const di = nearestDataIndex(tth);
-        if (di >= 0) height = Math.max(0, workingExperimentalData.intensity[di]);
+        // NET height, like a detected peak (peak-finder.js subtracts the
+        // background): the K-alpha2 ratio test and the weak/strong weighting
+        // of the space-group analysis compare heights across the list.
+        const bg = (typeof calculatedBackground !== 'undefined' && Array.isArray(calculatedBackground) && calculatedBackground.length === workingExperimentalData.intensity.length &&
+                    Number.isFinite(calculatedBackground[di])) ? calculatedBackground[di] : 0;
+        if (di >= 0) height = Math.max(0, workingExperimentalData.intensity[di] - bg);
     }
 
     // The sort below shifts indices: keep the highlight on the same peak.

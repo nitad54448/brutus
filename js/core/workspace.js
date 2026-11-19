@@ -22,7 +22,7 @@ function refreshWorkspaceStatus() {
     const sol = selectedSolution;
     if (typeof manualSG !== 'undefined' && manualSG.owner !== sol) { manualSG.lines = []; manualSG.owner = sol; manualSGSelect.value = defaultSimSetting(sol); }
     workspaceNode('workspace-solution').textContent = sol ?
-        `${sol.system} · a ${sol.a.toFixed(4)} b ${(sol.b ?? sol.a).toFixed(4)} c ${(sol.c ?? sol.a).toFixed(4)} Å · α ${(sol.alpha ?? 90).toFixed(2)} β ${(sol.beta ?? 90).toFixed(2)} γ ${(sol.gamma ?? (sol.system === 'hexagonal' ? 120 : 90)).toFixed(2)}° · M(20) ${Number(sol.m20 || 0).toFixed(1)}` : 'No solution selected';
+        `${sol.system} · a ${sol.a.toFixed(4)} b ${(sol.b ?? sol.a).toFixed(4)} c ${(sol.c ?? sol.a).toFixed(4)} Å · α ${(sol.alpha ?? 90).toFixed(2)} β ${(sol.beta ?? 90).toFixed(2)} γ ${(sol.gamma ?? (sol.system === 'hexagonal' ? 120 : 90)).toFixed(2)}° · M(${Number.isFinite(sol.n_20) ? sol.n_20 : 20}) ${Number(sol.m20 || 0).toFixed(1)}` : 'No solution selected';
 }
 function appendWorkspaceLog(message, type = 'info') {
     workspaceLog.push({ time: new Date().toISOString(), message: String(message), type });
@@ -40,7 +40,8 @@ function renderWorkspaceLog() {
 }
 function workspaceControls() {
     return [...document.querySelectorAll('#controls-panel input[id], #controls-panel select[id], #chart-toolbar select[id], #chart-toolbar input[id]')]
-        .filter(el => !['file', 'search'].includes(el.type) && !el.id.startsWith('manual-sg') && el.id !== 'solutions-sort');
+        .filter(el => !['file', 'search'].includes(el.type) && !el.id.startsWith('manual-sg') && el.id !== 'solutions-sort' &&
+            !el.id.startsWith('mode-'));   // pointer modes of the plot belong to the sitting, not to the project
 }
 // JSON has no Set or infinite-number values. Keep the project format portable
 // while retaining the MC's meaningful "only surviving class" infinite margin.
@@ -62,7 +63,7 @@ function captureWorkspace() {
         controls: Object.fromEntries(workspaceControls().map(el => [el.id, { value: el.value, checked: el.checked }])),
         systems: [...ui.systemCheckboxes].map(el => ({ value: el.value, checked: el.checked })),
         manualSetting: manualSGSelect.value, xAxisMode, yAxisMode,
-        stats: { lastDurationStr, lastIndexingStats, lastGpuRunSettings, lastTruncatedSystems, lastSystemSearchStats, lastRunTotals },
+        stats: { lastDurationStr, lastIndexingStats, lastGpuRunSettings, lastRunParameters, lastTruncatedSystems, lastSystemSearchStats, lastRunTotals },
         view: xrdChart ? { xMin: xrdChart.scales.x.min, xMax: xrdChart.scales.x.max,
             yMin: xrdChart.scales.y.min, yMax: xrdChart.scales.y.max } : null },
         workspaceJsonReplacer), workspaceJsonReviver);
@@ -250,7 +251,15 @@ function validateWorkspace(data) {
         if (!record(data.stats)) invalid('run statistics');
         strings(data.stats, ['lastDurationStr','lastIndexingStats']);
         arrays(data.stats, ['lastTruncatedSystems','lastSystemSearchStats'], record);
-        for (const key of ['lastGpuRunSettings','lastRunTotals']) if (data.stats[key] != null && !record(data.stats[key])) invalid(key);
+        for (const key of ['lastGpuRunSettings','lastRunTotals','lastRunParameters']) if (data.stats[key] != null && !record(data.stats[key])) invalid(key);
+        if (data.stats.lastRunParameters) {
+            numbers(data.stats.lastRunParameters, ['wavelength','maxVolume','tthError','impurityPeaks','tthMin','tthMax','peaksUsed','peaksPicked']);
+            strings(data.stats.lastRunParameters, ['started','file','radiation','minPeak','prominence']);
+            for (const key of ['refineZero','ka2Stripped']) {
+                const flag = data.stats.lastRunParameters[key];
+                if (flag != null && typeof flag !== 'boolean') invalid(key);
+            }
+        }
         if (data.stats.lastGpuRunSettings) numbers(data.stats.lastGpuRunSettings, ['perUnknown','depth','fom','candidates']);
         if (data.stats.lastRunTotals) {
             numbers(data.stats.lastRunTotals, ['done','total']);
@@ -284,7 +293,14 @@ function applyWorkspace(data) {
     loadedFileName = data.filename;
     loadedFileMeta = data.fileMeta || null;
     fullExperimentalData = data.full;
-    workingExperimentalData = data.working;
+    // Unstripped data is ONE object in a live session (updateWorkingData), and
+    // debouncedUpdateAndRedraw relies on that identity to tell "only the
+    // wavelength moved" from "the data changed". Two equal but distinct
+    // objects read as "changed", and the next preset change re-detected the
+    // peaks, discarding hand edits of a reopened project.
+    workingExperimentalData = (sameNumberArrays(data.working.tth, data.full.tth) &&
+                               sameNumberArrays(data.working.intensity, data.full.intensity))
+        ? data.full : data.working;
     pickedPeaks = data.peaks;
     peaksManuallyEdited = !!data.edited;
     calculatedBackground = data.background;
@@ -310,6 +326,7 @@ function applyWorkspace(data) {
         lastDurationStr = data.stats.lastDurationStr || '';
         lastIndexingStats = data.stats.lastIndexingStats || '';
         lastGpuRunSettings = data.stats.lastGpuRunSettings || null;
+        lastRunParameters = data.stats.lastRunParameters || null;
         lastTruncatedSystems = data.stats.lastTruncatedSystems || [];
         lastSystemSearchStats = data.stats.lastSystemSearchStats || [];
         lastRunTotals = data.stats.lastRunTotals || null;
@@ -328,9 +345,7 @@ function applyWorkspace(data) {
     for (const sol of solutions) for (const key of ['sgMargin','sgScore','zero_correction']) {
         if (sol[key] === null) delete sol[key];
     }
-    displayedSolutions = solutions.slice(0, MAX_DISPLAYED_SOLUTIONS);
-    foundSolutionMap.clear();
-    solutions.forEach(sol => foundSolutionMap.set(getSolutionKey(sol), sol));
+    displayedSolutions = listedSolutions();
     ui.peakControls.classList.toggle('hidden', !data.full.tth.length);
     ui.indexingControls.classList.toggle('hidden', !data.full.tth.length);
     ui.saveAsButton.disabled = !data.full.tth.length;
@@ -349,6 +364,7 @@ function applyWorkspace(data) {
             if (data.controls?.[el.id]) el.value = data.controls[el.id].value;
         }
         ui.tthMinValue.textContent = Number(ui.tthMinSlider.value).toFixed(2); ui.tthMaxValue.textContent = Number(ui.tthMaxSlider.value).toFixed(2);
+        if (typeof syncTthEntries === 'function') syncTthEntries();
     } else if (xrdChart) { xrdChart.destroy(); xrdChart = null; }
     updatePeakTable(); updateSolutionsTable();
     applySolutionSelection(solutions[data.selected] || null);
@@ -416,9 +432,12 @@ function renderWorkspaceHistory() {
         button.disabled = isIndexing;
         button.addEventListener('click', () => {
             if (isIndexing) return;
-            try { restoreWorkspace(workspaceHistory[index].state); }
-            catch (error) { showStatus(`Could not restore run: ${error.message}`, 'error'); return; }
-            appendWorkspaceLog(`Restored run from ${entry.started}.`);
+            guardSessionLoss('Restoring this run', () => {
+                if (isIndexing) return;
+                try { restoreWorkspace(workspaceHistory[index].state); }
+                catch (error) { showStatus(`Could not restore run: ${error.message}`, 'error'); return; }
+                appendWorkspaceLog(`Restored run from ${entry.started}.`);
+            });
         });
         row.append(text, button); area.append(row);
     });
@@ -431,10 +450,14 @@ function showWorkspaceView(view) {
     workspaceNode('btn-about').setAttribute('aria-pressed', String(view === 'about'));
     ui.resultsContainer.style.display = view === 'plot' && workingExperimentalData.tth.length ? 'flex' : 'none';
     ui.placeholder.style.display = view === 'plot' && !workingExperimentalData.tth.length ? '' : 'none';
-    workspaceNode('workspace-views').querySelectorAll('button').forEach(button => {
+    const viewTabs = [...workspaceNode('workspace-views').querySelectorAll('button')];
+    const anyActive = viewTabs.some(button => button.dataset.view === view);
+    viewTabs.forEach((button, i) => {
         const active = button.dataset.view === view;
         button.setAttribute('aria-selected', String(active));
-        button.tabIndex = active ? 0 : -1;
+        // With no tab selected (the About view) the first one keeps the tab
+        // stop, or the whole list drops out of the keyboard order.
+        button.tabIndex = (active || (!anyActive && i === 0)) ? 0 : -1;
     });
     if (view === 'history') renderWorkspaceHistory();
     if (view === 'plot' && xrdChart) xrdChart.resize();
@@ -447,10 +470,15 @@ function updateWorkspaceDatasets() {
     xrdChart.data.datasets[3].data = active ? manualSG.lines.map(line => ({ x: xF(line.tth),
         y: [min + span * .055, min + span * .075], tth: line.tth })) : [];
     const dark = document.documentElement.dataset.theme === 'dark';
-    xrdChart.data.datasets[0].borderColor = dark ? '#c9ced3' : '#626b73';
-    xrdChart.data.datasets[0].pointBackgroundColor = dark ? '#c9ced3' : '#626b73';
-    xrdChart.data.datasets[3].backgroundColor = dark ? '#80c9bc' : '#15716a';
-    xrdChart.data.datasets[4].borderColor = dark ? '#d9b56b' : '#885d18';
+    // One definition of the plot colours, in the stylesheet (--plot-*): the
+    // tool strip shows the same values as the key of the plot.
+    const themeStyle = getComputedStyle(document.documentElement);
+    const plotVar = (name, fallback) => themeStyle.getPropertyValue(name).trim() || fallback;
+    xrdChart.data.datasets[0].borderColor = xrdChart.data.datasets[0].pointBackgroundColor = plotVar('--plot-data', dark ? '#c9ced3' : '#626b73');
+    xrdChart.data.datasets[1].backgroundColor = plotVar('--plot-exp', dark ? '#ff8a80' : '#c0271f');
+    xrdChart.data.datasets[2].backgroundColor = plotVar('--plot-sol', dark ? '#7fb0ff' : '#1d5fd1');
+    xrdChart.data.datasets[3].backgroundColor = plotVar('--plot-sim', dark ? '#80c9bc' : '#15716a');
+    xrdChart.data.datasets[4].borderColor = plotVar('--plot-bkg', dark ? '#d9b56b' : '#885d18');
     xrdChart.data.datasets[4].order = -1;
     xrdChart.data.datasets[4].borderWidth = 1.5;
     xrdChart.data.datasets[0].hidden = !workspaceNode('show-data').checked;
@@ -511,7 +539,10 @@ workspaceNode('save-project').addEventListener('click', async () => {
     link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
     appendWorkspaceLog('Project saved.');
 });
-workspaceNode('open-project').addEventListener('click', () => { if (!isIndexing) workspaceNode('project-input').click(); });
+workspaceNode('open-project').addEventListener('click', () => {
+    if (isIndexing) return;
+    guardSessionLoss('Opening a project', () => { if (!isIndexing) workspaceNode('project-input').click(); });
+});
 workspaceNode('project-input').addEventListener('change', async e => {
     const file = e.target.files[0]; if (!file) return;
     const token = ++fileLoadToken;
@@ -542,7 +573,11 @@ function renderSGBrowser() {
     const query = workspaceNode('sg-browser-query').value.toLowerCase().replace(/\s/g, '');
     const system = workspaceNode('sg-filter-system').value;
     const centering = workspaceNode('sg-filter-centering').value;
-    const entries = manualSG.entries.filter(entry => (!system || entry.group.crystal_system === system) &&
+    // "hexagonal axes" is the hexagonal FAMILY: Brutus indexes trigonal
+    // lattices (R ones included) on hexagonal axes and calls the cell hexagonal.
+    const systemMatches = (crystalSystem) => !system || crystalSystem === system ||
+        (system === 'hexagonal+trigonal' && (crystalSystem === 'hexagonal' || crystalSystem === 'trigonal'));
+    const entries = manualSG.entries.filter(entry => systemMatches(entry.group.crystal_system) &&
         (!centering || entry.setting.centering === centering) &&
         (entry.label + entry.setting.hall).toLowerCase().replace(/\s/g, '').includes(query));
     workspaceNode('sg-browser-count').textContent = `${entries.length} settings`;
@@ -562,9 +597,14 @@ workspaceNode('browse-sg').addEventListener('click', () => {
     if (!selectedSolution || !spaceGroupData) { showStatus('Select a solution first.'); return; }
     browserSetting = null; workspaceNode('sg-browser-apply').disabled = true;
     // The crystal system opens on that of the proposed cell (a value the list does not have leaves All systems).
+    // A hexagonal cell opens on the whole hexagonal family: with "hexagonal"
+    // alone every trigonal group was hidden, and an R cell found none of its
+    // own groups in the list. An R cell also opens on the R settings.
     const systemFilter = workspaceNode('sg-filter-system');
-    systemFilter.value = selectedSolution.system || '';
-    if (systemFilter.value !== (selectedSolution.system || '')) systemFilter.value = '';
+    const wanted = selectedSolution.system === 'hexagonal' ? 'hexagonal+trigonal' : (selectedSolution.system || '');
+    systemFilter.value = wanted;
+    if (systemFilter.value !== wanted) systemFilter.value = '';
+    workspaceNode('sg-filter-centering').value = (selectedSolution.system === 'hexagonal' && selectedSolution.lattice === 'R') ? 'R' : '';
     workspaceNode('sg-browser-detail').textContent = 'Select a setting to inspect its symmetry and reflection conditions.';
     renderSGBrowser(); workspaceNode('sg-browser').showModal(); workspaceNode('sg-browser-query').focus();
 });

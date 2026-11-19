@@ -144,3 +144,146 @@ test('durations carry a rounded minute instead of printing 60 seconds', () => {
     assert.deepEqual({ ...vm.runInContext('split(119600)', context) }, { min: 2, sec: 0 });
     assert.deepEqual({ ...vm.runInContext('split(61000)', context) }, { min: 1, sec: 1 });
 });
+
+// A state object for refineAndTestSolution, as the workers build it.
+const STATE_SETUP = `
+    const mkState = (peaks, wavelength) => {
+        const sorted = getSortedPeaks(peaks, wavelength);
+        const dMin = wavelength / (2 * Math.sin(sorted.tth_max_deg * Math.PI / 360));
+        return {...sorted, N_FOR_M20: Math.min(20, peaks.length), min_m20: 2, q_max: 1 / (dMin * dMin),
+            d_min: dMin, foundSolutions: [], foundSolutionMap: new Map(), diag: {}};
+    };
+    const lcg = (seed) => { let s = seed; return () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 4294967296 - 0.5; }; };
+`;
+
+test('M(N) and F(N) count the calculated line that indexes the last peak, whichever side of it the peak lies', () => {
+    const context = science();
+    const result = vm.runInContext(`(() => {
+        const wavelength = 1.54056, delta = 2e-5;
+        const lines = [1,2,3,4,5,6,8,9,10,11].map(n => n / 100);
+        const merit = (lastSign) => {
+            const peaks = lines.map((q, i) => {
+                const qo = q + (i === lines.length - 1 ? lastSign : 1) * delta;
+                return { q: qo, tth: 2 * Math.asin(wavelength * Math.sqrt(qo) / 2) * DEG, original_index: i };
+            });
+            return { ...calculateFiguresOfMerit(lines, peaks, 0, () => 1e-3, wavelength), qn: peaks.at(-1).q };
+        };
+        return { above: merit(1), below: merit(-1), delta, n: lines.length };
+    })()`, context);
+    // Ten lines up to the tenth peak in both cases: only Q_N itself differs.
+    for (const m of [result.above, result.below]) {
+        assert.ok(Math.abs(m.m20 - m.qn / (2 * result.delta * result.n)) / m.m20 < 1e-9, JSON.stringify(m));
+    }
+    assert.ok(Math.abs(result.above.fN - result.below.fN) / result.above.fN < 0.02);
+});
+
+test('the zero is not fitted without a degree of freedom: seven triclinic peaks do not give an exact fit', () => {
+    const context = science();
+    const result = vm.runInContext(`(() => { ${STATE_SETUP}
+        const wavelength = 1.54056, rnd = lcg(21);
+        const truth = {system:'triclinic', a:6.1, b:7.3, c:8.9, alpha:84, beta:99, gamma:105};
+        const run = (nPeaks, refineZero) => {
+            const rng = lcg(21);
+            const peaks = generateHKL_for_analysis(truth, wavelength, 60).slice(0, nPeaks).map(r => ({ tth: r.tth + rng() * 0.06, intensity: 1 }));
+            const data = {peaks, wavelength, tth_error: 0.04, max_volume: 3000, impurity_peaks: 0, refineZero};
+            const posted = [];
+            refineAndTestSolution({...truth}, data, mkState(peaks, wavelength), m => { if (m.type === 'solution') posted.push(m.payload); });
+            return posted[0] ? { m20: posted[0].m20, errors: Object.keys(posted[0].errors || {}).length } : null;
+        };
+        return { sevenZero: run(7, true), sevenFixed: run(7, false), twelveZero: run(12, true) };
+    })()`, context);
+    assert.ok(result.sevenZero, 'the true cell is still found with seven peaks');
+    // Seven unknowns on seven equations fitted exactly: M(20) in the millions and no standard deviations.
+    assert.ok(result.sevenZero.m20 < 1e5, `M(20) ${result.sevenZero.m20}`);
+    assert.ok(result.sevenZero.errors > 0, 'standard deviations are available');
+    assert.ok(result.twelveZero && result.twelveZero.errors > 0);
+});
+
+test('a real zero offset is found even when zero = 0 pairs a few peaks by chance', () => {
+    const context = science();
+    const result = vm.runInContext(`(() => { ${STATE_SETUP}
+        const wavelength = 1.54056, zero = 0.118, error = 0.04;
+        const truth = {system:'tetragonal', a:5.2642, b:5.2642, c:9.0745, alpha:90, beta:90, gamma:90};
+        const rng = lcg(7);
+        const peaks = generateHKL_for_analysis(truth, wavelength, 90).slice(0, 25).map(r => ({ tth: r.tth + zero + rng() * 0.012, intensity: 1 }));
+        const data = {peaks, wavelength, tth_error: error, max_volume: 2000, impurity_peaks: 0, refineZero: true};
+        const posted = [];
+        refineAndTestSolution({...truth}, data, mkState(peaks, wavelength), m => { if (m.type === 'solution') posted.push(m.payload); });
+        return posted.map(s => ({ a: s.a, c: s.c, zero: s.zero_correction, m20: s.m20 }));
+    })()`, context);
+    assert.ok(result.length > 0, 'the true cell is not rejected');
+    assert.ok(Math.abs(result[0].zero - 0.118) < 0.02, JSON.stringify(result[0]));
+    assert.ok(Math.abs(result[0].a - 5.2642) < 0.003);
+});
+
+test('a cubic lattice refined as hexagonal posts its R description only, never a primitive twin beside it', () => {
+    const context = science();
+    const result = vm.runInContext(`(() => { ${STATE_SETUP}
+        const wavelength = 1.54056, a = 5.4309, out = [];
+        const lines = [...new Set(generateHKL_for_analysis({system:'cubic', a}, wavelength, 120).map(h => h.tth.toFixed(4)))].map(Number).sort((x, y) => x - y);
+        for (let seed = 1; seed <= 12; seed++) {
+            const rng = lcg(seed);
+            const peaks = lines.filter(t => t > 5).slice(0, 30).map(t => ({ tth: t + rng() * 0.008, intensity: 100 }));
+            const data = {peaks, wavelength, tth_error: 0.03, max_volume: 3000, impurity_peaks: 0, refineZero: false, min_axis: 2, max_axis: 50, min_volume: 20};
+            const posted = [];
+            refineAndTestSolution({system:'hexagonal', a: a * Math.SQRT2, c: a * Math.sqrt(3)}, data, mkState(peaks, wavelength),
+                                  m => { if (m.type === 'solution') posted.push(m.payload); });
+            out.push({ r: posted.filter(s => s.lattice === 'R').length, p: posted.filter(s => s.lattice !== 'R').length });
+        }
+        return out;
+    })()`, context);
+    assert.ok(result.every(x => x.r === 1), JSON.stringify(result));
+    assert.ok(result.every(x => x.p === 0), 'no primitive hexagonal twin: ' + JSON.stringify(result));
+});
+
+test('Refine (Monte-Carlo) with the zero held fixed keeps the zero of its parent', () => {
+    const context = science();
+    const result = vm.runInContext(`(() => { ${STATE_SETUP}
+        const wavelength = 1.54056, zero = 0.04;
+        const truth = {system:'orthorhombic', a:8.4782, b:5.3980, c:6.9580, alpha:90, beta:90, gamma:90};
+        const rng = lcg(3);
+        const peaks = generateHKL_for_analysis(truth, wavelength, 70).slice(0, 28).map(r => ({ tth: r.tth + zero + rng() * 0.012, intensity: 1 }));
+        const posted = [];
+        refineAndTestSolution({...truth}, {peaks, wavelength, tth_error: 0.05, max_volume: 1000, impurity_peaks: 0, refineZero: true},
+                              mkState(peaks, wavelength), m => { if (m.type === 'solution') posted.push(m.payload); });
+        const parent = posted[0];
+        // The same peaks, zero now held fixed, as the dialog does with "Refine Zero" unticked.
+        const data = {peaks, wavelength, tth_error: 0.05, max_volume: 1000, impurity_peaks: 0, refineZero: false};
+        const polished = mcLeastSquaresPolish(parent, data, mkState(peaks, wavelength),
+            { tolFn: (idx) => get_q_tolerance(idx, mkState(peaks, wavelength).tth_obs_rad, wavelength, 0.05) });
+        return { parentZero: parent.zero_correction, parentM20: parent.m20, polishedZero: polished ? polished.zero_correction : null,
+                 da: polished ? Math.abs(polished.a - parent.a) : null };
+    })()`, context);
+    assert.ok(Math.abs(result.parentZero - 0.04) < 0.01, JSON.stringify(result));
+    assert.equal(result.polishedZero, result.parentZero, 'the fitted zero is part of the cell');
+    // With the zero dropped the axes moved by several milli-angstrom to absorb it.
+    assert.ok(result.da < 2e-3, `a moved by ${result.da}`);
+});
+
+test('Refine run one restart at a time gives the cell of the single call', () => {
+    // The dialog runs one restart per timer tick (so the page stays alive and
+    // the run can be stopped): same seeds, same selection rule, same result.
+    const context = science();
+    const result = vm.runInContext(`(() => { ${STATE_SETUP}
+        const wavelength = 1.54056;
+        const truth = {system:'orthorhombic', a:8.4782, b:5.3980, c:6.9580, alpha:90, beta:90, gamma:90};
+        const rng = lcg(5);
+        const peaks = generateHKL_for_analysis(truth, wavelength, 70).slice(0, 26).map(r => ({ tth: r.tth + rng() * 0.02, intensity: 1 }));
+        const data = {peaks, wavelength, tth_error: 0.04, max_volume: 1000, impurity_peaks: 0, refineZero: true};
+        // A parent slightly off the best cell, so there is something to gain.
+        const parent = {...truth, a: 8.4790, b: 5.3975, c: 6.9588, volume: 8.4790 * 5.3975 * 6.9588, zero_correction: 0};
+        const restarts = 4, iterations = 300;
+        const whole = monteCarloRefineCell(parent, data, mkState(peaks, wavelength), { iterations, restarts });
+        let best = null, bestM20 = -Infinity, bestMAll = -Infinity;
+        for (let r = 0; r < restarts; r++) {
+            const cand = monteCarloRefineCell(parent, data, mkState(peaks, wavelength), { iterations, restarts: 1, seed: 12345 + r * 7919 });
+            if (!cand) continue;
+            const m = isFinite(cand.m20) ? cand.m20 : -Infinity, ma = isFinite(cand.m_all) ? cand.m_all : -Infinity;
+            if (m > bestM20 + 1e-9 || (Math.abs(m - bestM20) <= 1e-9 && ma > bestMAll + 1e-9)) { best = cand; bestM20 = m; bestMAll = ma; }
+        }
+        const pick = c => c && [c.a, c.b, c.c, c.m20, c.zero_correction || 0];
+        return { whole: pick(whole), stepped: pick(best) };
+    })()`, context);
+    assert.ok(result.whole, 'the refinement improves on the parent');
+    assert.deepEqual([...result.stepped], [...result.whole]);
+});

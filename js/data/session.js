@@ -26,8 +26,7 @@ displayedSolutions = [];
 selectedSolution = null;
 selectedPeakIndex = null;
 currentHklList = [];
-foundSolutionMap.clear();
-sortState = { column: 'm20', direction: 'desc' };
+setSolutionSort('m20', 'desc');
 ctxMenuTargetIndex = -1;
 taskProgress = [];
 taskTotals = [];
@@ -38,6 +37,7 @@ lastDurationStr = '';
 lastIndexingStats = '';
 // The per-run GPU figures (js/indexing/run.js) belong to the old file too.
 lastGpuRunSettings = null;
+lastRunParameters = null;
 lastTruncatedSystems = [];
 lastSystemSearchStats = [];
 lastRunTotals = null;
@@ -119,9 +119,15 @@ if (ui.saveAsButton) ui.saveAsButton.disabled = true;
 if (ui.stripKa2Checkbox) ui.stripKa2Checkbox.disabled = !ka2StripAllowed();
 
 if (xrdChart) {
-        try { xrdChart.resetZoom('none'); } catch (_) { /* no zoom state yet */ }
-        xrdChart.data.datasets.forEach(ds => ds.data = []);
-        xrdChart.update('none');
+        // The chart is discarded with the pattern. Kept empty, it missed a
+        // change of theme made before the next load (only a chart with data is
+        // rebuilt) and came back with the axis text of the other theme.
+        if (typeof xrdChart.destroy === 'function') { xrdChart.destroy(); xrdChart = null; }
+        else {
+            try { xrdChart.resetZoom('none'); } catch (_) { /* no zoom state yet */ }
+            xrdChart.data.datasets.forEach(ds => ds.data = []);
+            xrdChart.update('none');
+        }
     }
 if (typeof updateAllMarkers === 'function') updateAllMarkers();
 
@@ -157,11 +163,26 @@ const openUnloadDialog = () => {
         ui.unloadLosses.innerHTML = losses.map(t => `<li>${t}</li>`).join('');
         ui.unloadLosses.style.display = losses.length ? '' : 'none';
     }
+    unloadReturnFocus = document.activeElement;
     ui.unloadOverlay.classList.add('open');
     if (ui.unloadConfirm) ui.unloadConfirm.focus();   // Enter confirms, Esc cancels
 };
+let unloadReturnFocus = null;
 const closeUnloadDialog = () => {
     if (ui.unloadOverlay) ui.unloadOverlay.classList.remove('open');
+    // Focus goes back where it was, not to the top of the page.
+    if (unloadReturnFocus && typeof unloadReturnFocus.focus === 'function' && document.contains(unloadReturnFocus)) unloadReturnFocus.focus();
+    unloadReturnFocus = null;
+};
+// Tab stays inside an open dialog (these two are marked aria-modal: the page
+// behind must not take the focus while they are up).
+const trapDialogTab = (e, buttons) => {
+    if (e.key !== 'Tab') return;
+    const usable = buttons.filter(b => b && !b.hidden && !b.disabled);
+    if (!usable.length) return;
+    const at = usable.indexOf(document.activeElement);
+    e.preventDefault();
+    usable[(at + (e.shiftKey ? usable.length - 1 : 1) + usable.length) % usable.length].focus();
 };
 if (ui.unloadCancel)  ui.unloadCancel.addEventListener('click', closeUnloadDialog);
 if (ui.unloadConfirm) ui.unloadConfirm.addEventListener('click', () => {
@@ -172,9 +193,9 @@ if (ui.unloadOverlay) ui.unloadOverlay.addEventListener('click', (e) => {
     if (e.target === ui.unloadOverlay) closeUnloadDialog();
 });
 document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && ui.unloadOverlay && ui.unloadOverlay.classList.contains('open')) {
-        closeUnloadDialog();
-    }
+    if (!ui.unloadOverlay || !ui.unloadOverlay.classList.contains('open')) return;
+    if (e.key === 'Escape') closeUnloadDialog();
+    else trapDialogTab(e, [ui.unloadCancel, ui.unloadConfirm]);
 });
 
 // An in-page notice or question, drawn like the other dialogs (never the browser's own alert / confirm, which
@@ -189,17 +210,33 @@ const showNotice = (title, message, { confirmLabel = 'OK', cancelLabel = 'Cancel
     ok.textContent = confirmLabel;
     cancel.textContent = cancelLabel || '';
     cancel.hidden = !cancelLabel;
+    const returnFocus = document.activeElement;
     const finish = result => {
         overlay.classList.remove('open');
+        if (returnFocus && typeof returnFocus.focus === 'function' && document.contains(returnFocus)) returnFocus.focus();
         ok.removeEventListener('click', onOk); cancel.removeEventListener('click', onCancel);
         overlay.removeEventListener('click', onOutside); document.removeEventListener('keydown', onKey);
         resolve(result);
     };
     const onOk = () => finish(true), onCancel = () => finish(false);
     const onOutside = e => { if (e.target === overlay) finish(false); };
-    const onKey = e => { if (e.key === 'Escape') finish(false); };
+    const onKey = e => { if (e.key === 'Escape') finish(false); else trapDialogTab(e, [cancel, ok]); };
     ok.addEventListener('click', onOk); cancel.addEventListener('click', onCancel);
     overlay.addEventListener('click', onOutside); document.addEventListener('keydown', onKey);
     overlay.classList.add('open');
     ok.focus();
 });
+
+// Loading a pattern, opening a project and restoring a run all REPLACE the
+// session. Unload has always listed what would be lost; these three did not
+// ask. With nothing to lose `proceed` runs at once (synchronously, so a file
+// picker opened from it still counts as the user's own click).
+const guardSessionLoss = (what, proceed) => {
+    const losses = [];
+    if (solutions.length) losses.push(`${solutions.length} solution${solutions.length === 1 ? '' : 's'}`);
+    if (peaksManuallyEdited) losses.push('the hand-edited peak list');
+    if (!losses.length) { proceed(); return; }
+    showNotice('Replace the current session?',
+        `${what} replaces ${losses.join(' and ')}. Save the project first if you want to keep them.`,
+        { confirmLabel: 'Replace', cancelLabel: 'Cancel' }).then(ok => { if (ok) proceed(); });
+};

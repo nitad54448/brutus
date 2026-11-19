@@ -17,7 +17,7 @@ function harness() {
         pickedPeaks: [{ tth: 10, height: 1, d: 8.8, q: 0.0129 }], peaksManuallyEdited: false,
         solutions: [], selectedSolution: null, calculatedBackground: [],
         manualSGSelect: element, xAxisMode: 'tth', yAxisMode: 'sqrt', xrdChart: null,
-        lastDurationStr: '', lastIndexingStats: '', lastGpuRunSettings: null,
+        lastDurationStr: '', lastIndexingStats: '', lastGpuRunSettings: null, lastRunParameters: null,
         lastTruncatedSystems: [], lastSystemSearchStats: [], lastRunTotals: null
     });
     vm.runInContext(read('js/crystallography/limits.js'), context);
@@ -152,4 +152,25 @@ test('a version-2 project stores each pattern once and restores every run', () =
     assert.match(out.oldVersion, /Unsupported project/);
     assert.ok(out.packed < out.inline / 3, `${out.packed} vs ${out.inline}`);
     assert.ok(out.measured < out.inline / 3, `${out.measured} vs ${out.inline}`);
+});
+
+test('the parameters of the last run travel with the project, and are checked on the way in', () => {
+    const { run } = harness();
+    const saved = JSON.parse(run(`(() => {
+        lastRunParameters = { started: '2026-11-19T10:00:00.000Z', file: 'original.xy', radiation: 'Mo Kα₁', wavelength: 0.7093,
+            maxVolume: 1500, tthError: 0.03, impurityPeaks: 0, refineZero: true, ka2Stripped: null,
+            minPeak: '2.0', prominence: '25', tthMin: 5, tthMax: 60, peaksUsed: 22, peaksPicked: 25 };
+        const data = captureWorkspace();
+        validateWorkspace(data);
+        return JSON.stringify(data);
+    })()`));
+    assert.equal(saved.stats.lastRunParameters.wavelength, 0.7093);
+    assert.equal(saved.stats.lastRunParameters.peaksUsed, 22);
+    assert.equal(saved.stats.lastRunParameters.ka2Stripped, null);
+    for (const mutation of [`data.stats.lastRunParameters = 'broken'`, `data.stats.lastRunParameters.wavelength = '0.7'`,
+                            `data.stats.lastRunParameters.refineZero = 'yes'`, `data.stats.lastRunParameters.radiation = 5`]) {
+        assert.throws(() => run(`(() => { const data = captureWorkspace(); ${mutation}; validateWorkspace(data); })()`), /Invalid|invalid/i, mutation);
+    }
+    // A project written before the run parameters were kept has none, and still opens.
+    run(`(() => { const data = captureWorkspace(); delete data.stats.lastRunParameters; validateWorkspace(data); })()`);
 });

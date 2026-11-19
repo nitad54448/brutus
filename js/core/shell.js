@@ -25,6 +25,10 @@ function syncHeader() {
     const run = ui.startIndexingButton, rep = ui.reportButton;
     const hbRun = shellNode('hb-run'), hbRep = shellNode('hb-report');
     document.body.classList.toggle('is-indexing', isIndexing);
+    // The stylesheet takes these out of reach of the mouse during a run;
+    // `inert` does the same for the keyboard (Space used to open the File
+    // menu and flip the theme mid-run).
+    document.querySelectorAll('.menubar, #hb-report, #btn-about, #swap-panels, .theme-switch').forEach(el => { el.inert = isIndexing; });
     if (isIndexing) {
         hbRun.textContent = '■ Stop'; hbRun.disabled = false; hbRun.classList.add('is-stop');
         hbRun.title = 'Stop the search and keep what was found (Esc)';
@@ -69,8 +73,33 @@ document.addEventListener('keydown', e => {
         return;
     }
     if (e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); ui.reportButton.click(); return; }
+    // Enter on the Stop button is a way to stop, like Space and Esc.
+    if (e.target && e.target.id === 'hb-run') return;
+    // Copying from the Log, find, select-all and browser zoom are harmless and
+    // useful during a long run; everything else that could edit is swallowed.
+    const key = String(e.key || '').toLowerCase();
+    if ((e.ctrlKey || e.metaKey) && ['c', 'a', 'f', 'g', '+', '-', '=', '0'].includes(key)) return;
     if (e.ctrlKey || e.metaKey || e.key === 'Enter' || e.key === 'Delete') { e.preventDefault(); e.stopImmediatePropagation(); }
 }, true);
+// The menus by keyboard: Down from a menu title opens it and enters the list,
+// Up and Down move through the enabled items, Esc closes and gives the focus
+// back to the title.
+document.addEventListener('keydown', e => {
+    if (isIndexing || !['ArrowDown', 'ArrowUp', 'Escape', 'Home', 'End'].includes(e.key)) return;
+    const menu = e.target && e.target.closest ? e.target.closest('.menubar details') : null;
+    if (!menu) return;
+    const summary = menu.querySelector('summary');
+    if (e.key === 'Escape') { if (menu.open) { menu.open = false; summary.focus(); } return; }
+    if (menu.classList.contains('is-disabled')) return;
+    const items = [...menu.querySelectorAll('.menu-items button:not(:disabled)')];
+    if (!items.length) return;
+    e.preventDefault();
+    if (!menu.open) menu.open = true;
+    const at = items.indexOf(document.activeElement);
+    const next = e.key === 'Home' ? 0 : e.key === 'End' ? items.length - 1
+        : e.key === 'ArrowDown' ? (at + 1) % items.length : (at <= 0 ? items.length - 1 : at - 1);
+    items[next].focus();
+});
 // A disabled menu does not open, by mouse or keyboard.
 document.addEventListener('click', e => {
     const summary = e.target.closest('.workspace-menu.is-disabled > summary');
@@ -152,7 +181,8 @@ function renderFileMeta() {
         ['Step', isFinite(step) ? `${step.toFixed(4)}° (median)` : ''],
         ['Intensity', `${imin.toLocaleString('en-US')} – ${imax.toLocaleString('en-US')} (total ${Math.round(isum).toLocaleString('en-US')})`],
         ['Radiation in file', radText],
-        ['Radiation used', `${preset ? preset.text : ''}, ${Number(ui.wavelength.value).toFixed(5)} Å`],
+        // getWavelength(), not the raw field: the value the program actually uses.
+        ['Radiation used', `${preset ? preset.text : ''}, ${getWavelength().toFixed(5)} Å${ui.stripKa2Checkbox && ui.stripKa2Checkbox.checked ? ' (Kα₂ stripped)' : ''}`],
     ];
     dl.replaceChildren(...rows.filter(r => r[1] !== '').flatMap(([k, v]) => {
         const dt = document.createElement('dt'), dd = document.createElement('dd');
@@ -160,6 +190,13 @@ function renderFileMeta() {
     }));
 }
 [ui.wavelengthPreset, ui.wavelength].forEach(el => el.addEventListener('change', renderFileMeta));
+// Ticking Strip sets the wavelength from code, which fires no change event on
+// the field; and whatever else moved it, the list is rebuilt when it is opened.
+if (ui.stripKa2Checkbox) ui.stripKa2Checkbox.addEventListener('change', () => setTimeout(renderFileMeta, 0));
+{
+    const metaAccordion = shellNode('file-meta-acc');
+    if (metaAccordion) metaAccordion.addEventListener('toggle', () => { if (metaAccordion.open) renderFileMeta(); });
+}
 
 syncPlotTools(); syncHeader(); renderFileMeta();
 

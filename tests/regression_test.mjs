@@ -283,6 +283,32 @@ function esdCheck(system, cell, coeffs, hkls, names) {
         out = sieve([S({ system: 'hexagonal', lattice: 'R', a: 4.7589, c: 12.991, m20: 300 }),
                      S({ system: 'cubic', a: 4.2, m20: 20 })]);
         check('final sieve: a non-cubic R cell is kept beside an unrelated cubic one', out.length === 2, show(out));
+        // The "more than twice as well" rule must not depend on whether an
+        // intermediate description happened to be found: orthorhombic 100 and
+        // cubic 35 keep both, and so they must with a tetragonal 60 between.
+        const chainCells = () => [S({ system: 'orthorhombic', a: 4.0000, b: 4.0010, c: 4.0060, m20: 100 }),
+                                  S({ system: 'tetragonal', a: 4.0000, c: 4.0060, m20: 60 }),
+                                  S({ system: 'cubic', a: 4.0020, m20: 35 })];
+        const direct = sieve(chainCells().filter(s => s.system !== 'tetragonal'));
+        out = sieve(chainCells());
+        const kinds = (list) => list.map(s => s.system).sort().join(',');
+        check('final sieve: a chain of replacements keeps a cell that fits more than twice as well',
+              kinds(direct) === 'cubic,orthorhombic' && kinds(out) === 'cubic,orthorhombic' &&
+              out.find(s => s.system === 'orthorhombic')._symAlt[0].system === 'cubic', `${show(direct)} | ${show(out)}`);
+        // The run that just finished takes the result cap first; what the cap
+        // drops is reported, and a parent-selection call changes no marks.
+        const older = Array.from({ length: 60 }, (_, i) => ({ ...S({ system: 'cubic', a: 5.05 + 0.1 * i, m20: 200 - i }), _fitContext: 'old' }));
+        const fresh = Array.from({ length: 10 }, (_, i) => ({ ...S({ system: 'cubic', a: 12.05 + 0.1 * i, m20: 100 - i }), _fitContext: 'new' }));
+        out = sieve([...older, ...fresh], { currentContext: 'new' });
+        const report = vm.runInContext('lastSieveReport', ctx);
+        check('final sieve: the current run is not cut by a full list of earlier runs, and the cut is counted',
+              out.length === 50 && out.filter(s => s._fitContext === 'new').length === 10 && report && report.capped === 20,
+              `${out.length} kept, ${out.filter(s => s._fitContext === 'new').length} from the current run, capped ${report && report.capped}`);
+        const marked = sieve([S({ system: 'tetragonal', a: 4.0000, c: 4.0060, m20: 400 }), S({ system: 'cubic', a: 4.0020, m20: 100 })]);
+        const marksBefore = JSON.stringify(marked.map(s => [s._symAlt, s._symAltOf]));
+        sieve(marked.slice(0, 1), { quiet: true, mark: false });
+        check('final sieve: choosing post-processing parents leaves the pair marks alone',
+              JSON.stringify(marked.map(s => [s._symAlt, s._symAltOf])) === marksBefore, marksBefore);
     }
 }
 

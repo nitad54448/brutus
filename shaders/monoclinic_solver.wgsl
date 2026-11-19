@@ -245,8 +245,10 @@ fn extractCell(params: Vec4) -> RawMonoSolution {
     // entirely above config.f_params.z, the Max Volume setting is the reason,
     // and the range says what to raise it to.
     let vol_diag = u32(clamp(volume, 0.0, 4.0e9));
-    atomicMin(&solution_counter[2], vol_diag);
-    atomicMax(&solution_counter[3], vol_diag);
+    // Load before store: nearly every permutation leaves both extremes where
+    // they are, and an atomic write on a shared word is not free.
+    if (vol_diag < atomicLoad(&solution_counter[2])) { atomicMin(&solution_counter[2], vol_diag); }
+    if (vol_diag > atomicLoad(&solution_counter[3])) { atomicMax(&solution_counter[3], vol_diag); }
 
     if (volume < config.f_params2.z || volume > config.f_params.z) { 
          return RawMonoSolution(0.0, 0.0, 0.0, 0.0);
@@ -437,7 +439,12 @@ fn main_4p(
 ) { 
     // Fix: config.u_params2.z (max_solutions)
     if (atomicLoad(&solution_counter[0]) >= config.u_params2.z) {
-        mark_incomplete(config.u_params1.x + global_id.y);
+        // Only a real trial is lost. Padding invocations (index past the
+        // end in X or Y) must not mark a finished search as truncated.
+        if (global_id.x < arrayLength(&peak_combos) / 4u &&
+            config.u_params1.x + global_id.y < config.u_params2.y) {
+            mark_incomplete(config.u_params1.x + global_id.y);
+        }
         return;
     }
 

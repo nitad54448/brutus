@@ -113,22 +113,30 @@
             intensity.push(y);
         });
 
-        // Final checks (log warnings to console) 
+        // Final checks. The two that mean "this may not be a two-column pattern"
+        // are returned as notes, which the loader shows; the console alone
+        // reaches nobody.
+        const notes = [];
         if (tth.length > limits.genericWarningMinPoints) {
             if (positive_x_values / tth.length < limits.positiveFraction) {
-                console.warn(`Data File (${fileName}) Warning: Most 2-theta (X) values are zero or negative. This is unusual for XRD data.`);
+                const msg = 'Most 2θ (first column) values are zero or negative, which is unusual for a diffraction pattern: check the file format.';
+                console.warn(`Data File (${fileName}) Warning: ${msg}`);
+                notes.push(msg);
             }
             if (negative_steps / tth.length > limits.descendingFraction) {
                  console.warn(`Data File (${fileName}) Warning: Data appears to be sorted in descending 2-theta order.`);
             }
             if (suspicious_steps / tth.length > limits.suspiciousFraction) {
-                console.warn(`Data File (${fileName}) Warning: Many data points have a step size outside the typical range (${limits.minTypicalStepDeg}° - ${limits.maxTypicalStepDeg}°). Check file format.`);
+                const msg = `Many points have a 2θ step outside the usual ${limits.minTypicalStepDeg}°–${limits.maxTypicalStepDeg}°: check that the file is a two-column pattern.`;
+                console.warn(`Data File (${fileName}) Warning: ${msg}`);
+                notes.push(msg);
             }
         } else if (tth.length === 0) {
              throw new Error(`Could not parse any 2-column data from ${fileName}. File may be binary or have an unknown header.`);
         }
 
-        return headerWavelength !== null
-            ? { tth, intensity, radiation: { single: headerWavelength } }
-            : { tth, intensity };
+        const out = { tth, intensity };
+        if (headerWavelength !== null) out.radiation = { single: headerWavelength };
+        if (notes.length) out.notes = notes;
+        return out;
     };

@@ -50,6 +50,7 @@ const convertCentringMatrices = () => {
     return out;
 };
 const convertMatrixCache = new Map();
+const convertSignatureCache = new Map();   // setting id -> SGConvert.signature of its operators
 const convertMatrixList = (extra) => {
     const key = JSON.stringify(extra);
     if (convertMatrixCache.has(key)) return convertMatrixCache.get(key);
@@ -126,7 +127,13 @@ function convertMerge() {
     const pickedRow = convertState.rows[convertState.picked] || null;
     let pickedAfter = null;
     for (const r of convertState.rows) {
-        const key = `${r.kind}|${r.index}|${r.entry ? r.entry.setting.hall : '?' + r.cand.nrep}|${[r.cell.a, r.cell.b, r.cell.c, r.cell.alpha, r.cell.beta, r.cell.gamma].map(v => v.toFixed(3)).join(',')}`;
+        // A subgroup that could not be named is identified by its own operators:
+        // two unnamed subgroups are NOT known to be conjugate, and merging them
+        // on kind, index and operator count showed eight different space-group
+        // types as one row "x8 equivalent" (only the first could be picked).
+        const identity = r.entry ? r.entry.setting.hall
+            : '?' + (r.cand ? r.cand.ops.map(o => o.r.map(Math.round).join('') + o.t.map(v => v.toFixed(3)).join(',')).sort().join(';') : '');
+        const key = `${r.kind}|${r.index}|${identity}|${[r.cell.a, r.cell.b, r.cell.c, r.cell.alpha, r.cell.beta, r.cell.gamma].map(v => v.toFixed(3)).join(',')}`;
         const first = seen.get(key);
         if (first) {
             first.copies = (first.copies || 1) + 1;
@@ -139,23 +146,63 @@ function convertMerge() {
     convertState.rows = out;
     convertState.picked = pickedAfter ? out.indexOf(pickedAfter) : -1;
 }
+// A subgroup's lattice basis comes out of an integer row reduction
+// (Subgroups.enumerate): correct, and for a centred parent as oblique as a
+// basis can be -- a 9 x 5 x 13 A cell with an 18 degree angle for a subgroup of
+// R-3c. No change of axes with small integers leads from there to a standard
+// setting, so those subgroups went unnamed (1 of 13 for R-3c). The basis is
+// first replaced by the Niggli-reduced one of the same lattice, and the
+// subgroup's operators are written in it; from a reduced basis the standard
+// settings are a short step away. Returns the candidate's own basis when the
+// reduction cannot be used.
+function convertReducedBasis(cell, cand) {
+    const fallback = { B: cand.B, ops: cand.ops };
+    if (typeof niggliReduceFromCell !== 'function') return fallback;
+    try {
+        const raw = SGConvert.transformCell(cell, cand.B);
+        const reduced = niggliReduceFromCell({ ...raw, centering: 'P' });
+        if (!reduced || !reduced.transform || !reduced.cell) return fallback;
+        const direct = convertFlat(reduced.transform);
+        const transposed = [direct[0], direct[3], direct[6], direct[1], direct[4], direct[7], direct[2], direct[5], direct[8]];
+        // Whichever way round the reduction writes its matrix, the right one
+        // is the one that turns the raw cell into the reduced cell.
+        for (const N of [transposed, direct]) {
+            const Ni = SGConvert.inv3(N);
+            if (!Ni || !N.every(v => Math.abs(v - Math.round(v)) < 1e-9) || !Ni.every(v => Math.abs(v - Math.round(v)) < 1e-6)) continue;
+            const got = SGConvert.transformCell(raw, N), want = reduced.cell;
+            if (!['a', 'b', 'c', 'alpha', 'beta', 'gamma'].every(k => Math.abs(got[k] - want[k]) < 1e-4 * Math.max(1, Math.abs(want[k])))) continue;
+            const inv = Ni.map(Math.round);
+            return { B: SGConvert.mul3(cand.B, N),
+                     ops: cand.ops.map(o => ({ r: SGConvert.mul3(SGConvert.mul3(inv, o.r), N).map(Math.round), t: SGConvert.mulv(inv, o.t) })) };
+        }
+    } catch (_) { /* fall through: the unreduced basis still works for primitive parents */ }
+    return fallback;
+}
 async function convertSubgroups(token, from, fromOps, cell) {
     const status = convertEl('convert-status');
     const cands = Subgroups.enumerate(fromOps), seen = new Set();
     if (!cands.length) { status.textContent = `${from.label} has no proper subgroup (it is P1).`; return; }
     const base = [];
     for (const c of cands) {
-        const nc = SGConvert.transformCell(cell, c.B), key = `${c.kind}|${c.index}|${[nc.a, nc.b, nc.c, nc.alpha, nc.beta, nc.gamma].map(v => v.toFixed(3)).join(',')}|` +
+        const basis = convertReducedBasis(cell, c);
+        const nc = SGConvert.transformCell(cell, basis.B), key = `${c.kind}|${c.index}|${[nc.a, nc.b, nc.c, nc.alpha, nc.beta, nc.gamma].map(v => v.toFixed(3)).join(',')}|` +
             c.ops.map(o => o.r.map(Math.round).join('') + o.t.map(v => v.toFixed(3)).join(',')).sort().join(';');
         if (seen.has(key)) continue; seen.add(key);
         base.push({ cand: c, kind: c.kind, index: c.index, relation: `${c.kind === 't' ? 'translationengleiche' : 'klassengleiche'}, index ${c.index}`,
-            P: c.B, p: [0, 0, 0], basis: SGConvert.formatBasis(c.B), cell: nc, name: '', entry: null });
+            basisB: basis.B, basisOps: basis.ops,
+            P: basis.B, p: [0, 0, 0], basis: SGConvert.formatBasis(basis.B), cell: nc, name: '', entry: null });
     }
     base.sort((x, y) => (x.kind === 't' ? 0 : 1) - (y.kind === 't' ? 0 : 1) || x.index - y.index);
     convertState.rows = base; convertRender();
     const t0 = performance.now();
     const centring = convertCentringMatrices();
     const rotCount = (ops) => new Set(ops.map(o => o.r.join(','))).size;
+    // A setting whose fingerprint (SGConvert.signature) differs from the
+    // subgroup's cannot be its name: skipped without a search.
+    const signatureOf = (key, ops) => {
+        if (!convertSignatureCache.has(key)) convertSignatureCache.set(key, SGConvert.signature(ops));
+        return convertSignatureCache.get(key);
+    };
     for (let i = 0; i < base.length; i++) {
         if (token !== convertState.token) return;
         const row = base[i], c = row.cand;
@@ -166,14 +213,17 @@ async function convertSubgroups(token, from, fromOps, cell) {
             if (T.setting.ops.length !== c.nrep * mT) continue;
             const tOps = convertSettingOps(T.setting);
             if (rotCount(tOps) !== c.nrep) continue;
+            const subSignature = row.signature !== undefined ? row.signature : (row.signature = SGConvert.signature(c.ops));
+            const targetSignature = signatureOf(T.setting.setting_id || T.setting.hall, tOps);
+            if (subSignature !== null && targetSignature !== null && subSignature !== targetSignature) continue;
             const letter = String(T.setting.centering || 'P').charAt(0);
             const extra = letter === 'P' ? [] : centring.filter((K, k) => ['A', 'B', 'C', 'I', 'F', 'R'][k >> 1] === letter && k % 2 === 0);
-            const found = SGConvert.findTransforms(c.ops, tOps, SGConvert.transformCell(cell, c.B),
+            const found = SGConvert.findTransforms(row.basisOps, tOps, SGConvert.transformCell(cell, row.basisB),
                 { matrices: convertMatrixList(extra), limit: 1, firstHit: true, maxMisfit: Infinity });
             const hit = found.find(f => f.relation === 'same' || f.relation === 'subgroup');
             if (hit) {
                 row.entry = T; row.name = `${T.group.number} ${T.setting.hm || T.setting.symbol}`;
-                row.P = SGConvert.mul3(c.B, hit.P); row.p = SGConvert.mulv(c.B, hit.p);
+                row.P = SGConvert.mul3(row.basisB, hit.P); row.p = SGConvert.mulv(row.basisB, hit.p);
                 row.basis = SGConvert.formatBasis(row.P); row.cell = SGConvert.transformCell(cell, row.P);
                 break;
             }
@@ -240,7 +290,7 @@ function convertApply() {
     }
     const at = solutions.indexOf(parent);
     if (at >= 0) solutions.splice(at, 0, child); else solutions.push(child);
-    displayedSolutions = solutions.slice(0, MAX_DISPLAYED_SOLUTIONS);
+    displayedSolutions = listedSolutions();
     applySolutionSelection(child);
     updateSolutionsTable();
     document.querySelector('.tab-btn[data-tab="solutions"]').click();

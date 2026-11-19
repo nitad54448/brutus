@@ -57,16 +57,25 @@
  * assigned reflection does.
  */
 function hasCompetingAllowedAlt(refl, isAllowed) {
+    const lineAllowed = (a) => isAllowed(a) ||
+        (Array.isArray(a.coincident) && a.coincident.some(c => isAllowed(c)));
+    if (refl && Array.isArray(refl.coincident) && refl.coincident.some(c => isAllowed(c))) {
+        return true;
+    }
     const alts = refl && refl.altHkls;
     if (!alts || alts.length <= 1) return false;
 
     const isSame = (a) => a.h === refl.h && a.k === refl.k && a.l === refl.l;
-    const obs = refl.tth;
+    // Zero-corrected when the record carries it: calc_tth and the alternatives
+    // are in that frame. Comparing them with the RAW position made the result
+    // depend on the zero correction -- for |zero| above the tolerance the
+    // proximity test degenerated into the presence test it replaces.
+    const obs = Number.isFinite(refl.tth_corr) ? refl.tth_corr : refl.tth;
 
     // Without an observed position (or without per-alt positions) we cannot
     // judge proximity; fall back to the original presence test.
     if (typeof obs !== 'number' || !isFinite(obs)) {
-        return alts.some(a => !isSame(a) && isAllowed(a));
+        return alts.some(a => !isSame(a) && lineAllowed(a));
     }
 
     const assignedTth = (typeof refl.calc_tth === 'number' && isFinite(refl.calc_tth))
@@ -76,7 +85,7 @@ function hasCompetingAllowedAlt(refl, isAllowed) {
     const limit = Math.max(dAssigned * AMBIGUITY_MARGIN, floor);
 
     return alts.some(a => {
-        if (isSame(a) || !isAllowed(a)) return false;
+        if (isSame(a) || !lineAllowed(a)) return false;
         if (typeof a.tth !== 'number' || !isFinite(a.tth)) return true; // unknown -> old behaviour
         return Math.abs(a.tth - obs) <= limit;
     });
@@ -89,7 +98,19 @@ function hasCompetingAllowedAlt(refl, isAllowed) {
 // against R if it violates BOTH.
 const _R_OBVERSE = (h, k, l) => (((-h + k + l) % 3) + 3) % 3 === 0;
 const _R_REVERSE = (h, k, l) => (((h - k + l) % 3) + 3) % 3 === 0;
-function determineCentering(indexed_hkls, system) {
+// How many HARD violations a lattice-wide condition may carry and still stand.
+// A hard violation is a strong, unambiguous line on a forbidden position: what
+// an impurity line looks like. The user declares how many of those the list
+// may hold (Impurity Peaks); the count is also held to a small share of the
+// lines tested, so a short list cannot let a primitive lattice pass as centred
+// (a P lattice breaks I on half of its lines and F on three quarters).
+// Ka2 ghosts, weak peaks and lines with an allowed neighbour are not hard
+// violations in the first place: those are demoted to soft before this.
+function toleratedHardViolations(allowance, nTested) {
+    const a = Number.isFinite(allowance) ? Math.max(0, Math.floor(allowance)) : 0;
+    return Math.min(a, BRUTUS_LIMITS.absences.maxViolations, Math.floor(nTested * BRUTUS_LIMITS.absences.impurityFraction));
+}
+function determineCentering(indexed_hkls, system, impurityAllowance = 0) {
     const centeringTests = { 'P': { name: 'Primitive (P)', forbidden: (h, k, l) => false }, 'I': { name: 'Body-centered (I)', forbidden: (h, k, l) => (h + k + l) % 2 !== 0 }, 'F': { name: 'Face-centered (F)', forbidden: (h, k, l) => !( (h%2===0 && k%2===0 && l%2===0) || (h%2!==0 && k%2!==0 && l%2!==0) ) }, 'A': { name: 'A-centered (A)', forbidden: (h, k, l) => (k + l) % 2 !== 0 }, 'B': { name: 'B-centered (B)', forbidden: (h, k, l) => (h + l) % 2 !== 0 }, 'C': { name: 'C-centered (C)', forbidden: (h, k, l) => (h + k) % 2 !== 0 },
         // R was missing entirely, and 'hexagonal' below listed only ['P']. So
         // even once the trigonal groups became reachable, determineCentering()
@@ -109,7 +130,9 @@ function determineCentering(indexed_hkls, system) {
     for (const [key, test] of Object.entries(centeringTests)) {
         const allowedForSystem = validBravaisCenterings[system] || ['P'];
         if (allowedForSystem.includes(key)) {
-            const violatingPeaks = indexed_hkls.filter(({h, k, l}) => test.forbidden(Math.round(h), Math.round(k), Math.round(l)));
+            const lineForbidden = (p) => test.forbidden(Math.round(p.h), Math.round(p.k), Math.round(p.l)) &&
+                (!Array.isArray(p.coincident) || p.coincident.every(c => test.forbidden(Math.round(c.h), Math.round(c.k), Math.round(c.l))));
+            const violatingPeaks = indexed_hkls.filter(lineForbidden);
             // A peak whose best-match hkl violates the centering rule
             // is downgraded from hard to soft if any of these apply:
             //   1. it is a Ka2-suspect ghost,
@@ -162,10 +185,20 @@ function determineCentering(indexed_hkls, system) {
             }
         }
     }
-    // Pick centering(s) with the FEWEST HARD violations (was: fewest total).
+    // Keep every centering whose HARD violations fit the impurity allowance.
+    // It used to be "the fewest hard violations", which is always zero because
+    // P can have none: a single impurity line on a forbidden position removed
+    // a centering outright, and with it every centred space group, while a
+    // primitive group with a violated glide was still listed.
     const hardKeys = Object.keys(violationsHard);
     const minHardViolations = hardKeys.length > 0 ? Math.min(...hardKeys.map(k => violationsHard[k])) : 0;
-    let plausible = hardKeys.filter(key => violationsHard[key] === minHardViolations && (validBravaisCenterings[system] || ['P']).includes(key));
+    const tolerated = toleratedHardViolations(impurityAllowance, indexed_hkls.length);
+    let plausible = hardKeys.filter(key => violationsHard[key] <= Math.max(minHardViolations, tolerated) && (validBravaisCenterings[system] || ['P']).includes(key));
+    // Of several centred lattices that all pass, the cleaner one is the claim:
+    // F implies nothing about I and the reverse, but A, B and C with one
+    // violation each beside a clean one are not three findings.
+    const cleanCentred = plausible.filter(key => key !== 'P' && violationsHard[key] === 0);
+    if (cleanCentred.length) plausible = plausible.filter(key => key === 'P' || violationsHard[key] === 0);
     if (plausible.length === 0 && violationsHard['P'] === minHardViolations) { plausible = ['P']; } else if (plausible.length === 0) { plausible = ['P']; }
     let finalCenterings;
     // F and I keep P alongside them, exactly as A/B/C and R already do.
@@ -232,7 +265,12 @@ function determineCentering(indexed_hkls, system) {
     return {
         plausibleCenterings: finalCenterings,
         reportedCenterings: reportedCenterings,
-        description: reportedCenterings.map(c => centeringTests[c]?.name || c).join(' or '),
+        // A centering kept in spite of hard violations says so, with the count.
+        description: reportedCenterings.map(c => {
+            const name = centeringTests[c]?.name || c, n = violationsHard[c] || 0;
+            return n > 0 ? `${name}, ${n} line${n === 1 ? '' : 's'} against it (within the impurity allowance)` : name;
+        }).join(' or '),
+        toleratedViolations: tolerated,
         violations: violations,
         violationsHard: violationsHard,
         violationsSoft: violationsSoft,
@@ -261,6 +299,13 @@ function detectExtinctions(indexed_hkls, system, spaceGroupData, allowedCenterin
             // operators, in countViolations().
             const conditions = setting.conditions || {};
             Object.entries(conditions).forEach(([zone, condList]) => {
+                if (zone === 'hkl' && condList.includes('h+k=2n') && condList.includes('h+l=2n')) {
+                    // F-centering is stored as two generator parity equations. In cubic
+                    // every (h,k,l) has a permutation satisfying h+k=2n on its own, so
+                    // emit the full all-even/all-odd F condition as a single rule.
+                    potentialRules.add('hkl: h+k, k+l, h+l=2n');
+                    if (system === 'cubic') return;
+                }
                 condList.forEach(condStr => { potentialRules.add(`${zone}: ${condStr}`); });
             });
         });
@@ -367,11 +412,19 @@ function detectExtinctions(indexed_hkls, system, spaceGroupData, allowedCenterin
         const eqs = orbitInZone(zone, h, k, l);
         return eqs.length > 0 && eqs.some(([eh, ek, el]) => satisfiesCondition(eh, ek, el, cond));
     };
+    const reflPermittedByRule = (zone, cond, h, k, l) =>
+        orbitInZone(zone, h, k, l).length === 0 || zoneSatisfies(zone, cond, h, k, l);
+    const lineInZone = (zone, L) =>
+        orbitInZone(zone, L.h, L.k, L.l).length > 0 ||
+        (Array.isArray(L.coincident) && L.coincident.some(c => orbitInZone(zone, c.h, c.k, c.l).length > 0));
+    const linePermittedByRule = (zone, cond, L) =>
+        reflPermittedByRule(zone, cond, L.h, L.k, L.l) ||
+        (Array.isArray(L.coincident) && L.coincident.some(c => reflPermittedByRule(zone, cond, c.h, c.k, c.l)));
 
     const zoneMaskCache = {};
     const zoneMask = (zone) => {
         if (zoneMaskCache[zone]) return zoneMaskCache[zone];
-        const mask = Uint8Array.from(rangeLines, L => orbitInZone(zone, L.h, L.k, L.l).length > 0 ? 1 : 0);
+        const mask = Uint8Array.from(rangeLines, L => lineInZone(zone, L) ? 1 : 0);
         zoneMaskCache[zone] = mask;
         return mask;
     };
@@ -386,7 +439,7 @@ function detectExtinctions(indexed_hkls, system, spaceGroupData, allowedCenterin
         let anyForbidden = false;
         for (let i = 0; i < nLines; i++) {
             const L = rangeLines[i];
-            permits[i] = (!inZone[i] || zoneSatisfies(zone, cond, L.h, L.k, L.l)) ? 1 : 0;
+            permits[i] = (!inZone[i] || linePermittedByRule(zone, cond, L)) ? 1 : 0;
             if (!permits[i]) anyForbidden = true;
         }
         if (!anyForbidden) return { verified: 0, broken: 0, tested: true };
@@ -416,7 +469,7 @@ function detectExtinctions(indexed_hkls, system, spaceGroupData, allowedCenterin
     potentialRules.forEach(ruleStr => {
         const parsedRule = parseRuleString(ruleStr); if (!parsedRule) return;
         const { zone, condition } = parsedRule;
-            const zoneReflections = indexed_hkls.filter(refl => orbitInZone(zone, refl.h, refl.k, refl.l).length > 0);
+            const zoneReflections = indexed_hkls.filter(refl => lineInZone(zone, refl));
         if (zoneReflections.length === 0) { return; }
         // A rule is "confirmed" if every reliable reflection in the
         // zone satisfies it. Two classes of unreliable reflections are
@@ -439,11 +492,15 @@ function detectExtinctions(indexed_hkls, system, spaceGroupData, allowedCenterin
         // as satisfied never appears in the detected list. The rule does not
         // constrain an alternative outside its own zone, so such an alternative
         // counts as allowed.
-        const ruleAllows = (a) => orbitInZone(zone, a.h, a.k, a.l).length === 0 ||
-                                  zoneSatisfies(zone, condition, a.h, a.k, a.l);
+        const ruleAllows = (a) => reflPermittedByRule(zone, condition, a.h, a.k, a.l);
         let hardFails = 0, forgiven = 0;
         for (const refl of refSetForRule) {
-            if (zoneSatisfies(zone, condition, refl.h, refl.k, refl.l)) continue;
+            // A line with any member (representative or exact coincidence) that
+            // lies outside the zone or satisfies the condition is permitted by
+            // the rule: it says nothing against it. Counting such a line as a
+            // "forgiven violation" let five uninformative coincidences trip the
+            // consensus guard and delete true glide rules in cubic.
+            if (linePermittedByRule(zone, condition, refl)) continue;
             if (hasCompetingAllowedAlt(refl, ruleAllows)) forgiven++;
             else hardFails++;
         }
@@ -455,14 +512,21 @@ function detectExtinctions(indexed_hkls, system, spaceGroupData, allowedCenterin
         const EXT_CONSENSUS_MIN_FRACTION = BRUTUS_LIMITS.absences.consensusMinFraction;
         const consensusBroken = forgiven >= EXT_CONSENSUS_MIN_COUNT &&
                                 forgiven >= EXT_CONSENSUS_MIN_FRACTION * refSetForRule.length;
-        const allSatisfy = (hardFails === 0) && !consensusBroken;
+        // A lattice-wide (hkl) condition is the centering: it carries the same
+        // impurity allowance as determineCentering(), or the centering would be
+        // kept there and its own condition rejected here. Zonal conditions
+        // (glides, screws) stay strict: their zones hold too few lines for one
+        // contradiction to be an impurity rather than the answer.
+        const ruleTolerance = zone === 'hkl'
+            ? toleratedHardViolations(evidence && evidence.impurityAllowance, refSetForRule.length) : 0;
+        const allSatisfy = (hardFails <= ruleTolerance) && !consensusBroken;
         if (!allSatisfy) return;
 
         // --- EVIDENTIAL FLOOR (see the block above the loop) ---
         const strong = allowedFraction(zone, condition) < 0.5 - 1e-9;
         const minAbsences = strong ? MIN_VERIFIED_ABSENCES_STRONG : MIN_VERIFIED_ABSENCES;
         const { verified, broken, tested } = absenceEvidence(zone, condition);
-        if (broken > 0) {
+        if (broken > ruleTolerance) {
             console.debug(`[detectExtinctions] rejected "${ruleStr}": ${broken} resolvable forbidden line(s) carry an observed peak.`);
             return;
         }

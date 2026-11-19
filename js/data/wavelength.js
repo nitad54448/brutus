@@ -49,21 +49,42 @@ const nearestPresetLine = (wl) => {
  */
 const classifyFileWavelength = (radiation) => {
     const r = radiation || {};
-    const ok = (v) => typeof v === 'number' && Number.isFinite(v) && v > 0.05 && v < 5;
+    // The same bounds as the Wavelength field: a value the field would clamp
+    // must not be announced as "loaded" and then silently replaced.
+    const wlSpec = BRUTUS_LIMITS.inputs.wavelength;
+    const ok = (v) => typeof v === 'number' && Number.isFinite(v) && v >= wlSpec.min && v <= wlSpec.max;
     const hint = String(r.intended || '').toLowerCase().replace(/[\s_-]+/g, '');
-    const ka1Only = /alpha1$|ka1$|kα1$/.test(hint) || r.ratio === 0;
+    const hintKa1 = /alpha1$|ka1$|kα1$/.test(hint);
+    // A recorded doublet outranks the "intended" hint. PANalytical writes
+    // intended="K-Alpha 1" as the nominal analysis wavelength on ordinary,
+    // unmonochromated Cu-tube scans too; the Kα2 line and its ratio are what
+    // say whether a doublet reaches the detector. The hint decides only when
+    // the file records no usable doublet.
+    const doublet = ok(r.ka1) && ok(r.ka2) && r.ka2 > r.ka1 && r.ratio !== 0;
+    const ka1Only = r.ratio === 0 || (hintKa1 && !doublet);
+    const outOfRange = [r.ka1, r.single].find(v => typeof v === 'number' && Number.isFinite(v) && v > 0 && !ok(v));
 
-    if (ok(r.ka1) && ok(r.ka2) && r.ka2 > r.ka1 && !ka1Only) {
+    if (doublet) {
+        const ratioText = (typeof r.ratio === 'number' && Number.isFinite(r.ratio)) ? ` (ratio ${r.ratio})` : '';
+        const note = hintKa1
+            ? `The file names Kα1 as intended wavelength but records a Kα1/Kα2 doublet${ratioText}: ` +
+              `the Kα-average preset is selected. Choose the Kα1 preset if the instrument has an incident-beam monochromator.`
+            : null;
         const m = nearestPresetLine(r.ka1);
         if (m && m.line === 'ka1') {
-            return { wavelength: WAVELENGTH_PRESETS[m.element].ka_avg, presetMatch: `${m.element}_avg` };
+            return { wavelength: WAVELENGTH_PRESETS[m.element].ka_avg, presetMatch: `${m.element}_avg`, note };
         }
         // Unknown anode: intensity-weighted centroid of the doublet.
         const w = (ok(r.ratio) && r.ratio < 1.5) ? r.ratio : 0.5;
-        return { wavelength: (r.ka1 + w * r.ka2) / (1 + w), presetMatch: null };
+        return { wavelength: (r.ka1 + w * r.ka2) / (1 + w), presetMatch: null, note };
     }
     const mono = ok(r.ka1) ? r.ka1 : (ok(r.single) ? r.single : null);
-    if (mono === null) return { wavelength: null, presetMatch: null };
+    if (mono === null) {
+        return { wavelength: null, presetMatch: null,
+                 note: outOfRange !== undefined
+                     ? `The file records a wavelength of ${outOfRange} Å, outside the ${wlSpec.min}–${wlSpec.max} Å this program accepts: it was not used.`
+                     : null };
+    }
     const m = nearestPresetLine(mono);
     if (m && m.line === 'ka1') {
         return { wavelength: WAVELENGTH_PRESETS[m.element].ka1, presetMatch: `${m.element}_ka1` };

@@ -78,6 +78,18 @@ function findTransformedSolutions(initialSolutions, data, state, postMessage_fun
         bestAfter: 0,
     };
 
+    // A transformed cell is tried as its loose classification (0.25 A / deg,
+    // to catch pseudo-symmetry in real data) AND as its tight one. Only the
+    // loose label used to be tried: an orthorhombic sub-cell with two axes
+    // 0.1 A apart was idealised to tetragonal, failed, and was lost.
+    const tryAsItsSystems = (cell) => {
+        const args = [cell.a, cell.b, cell.c, cell.alpha, cell.beta, cell.gamma];
+        const systems = new Set([getSymmetry(...args), getSymmetry(...args, BRUTUS_LIMITS.symmetryTightTolerance)]);
+        for (const sys of systems) {
+            if (allowedSystems.includes(sys)) refineAndTestSolution(orientForSystem(cell, sys));
+        }
+    };
+
     parents.forEach((sol, index) => {
       try {
         // === NIGGLI REDUCTION & SYMMETRY SQUEEZE
@@ -90,7 +102,11 @@ function findTransformedSolutions(initialSolutions, data, state, postMessage_fun
             // 2. Use the "Label Maker" to find the "true" symmetry of the squeezed cell.
             // Tolerance 0.25 (A / deg) is deliberately loose to catch pseudo-symmetries
             // in experimental powder data.
-            const idealSymmetry = getSymmetry(nCell.a, nCell.b, nCell.c, nCell.alpha, nCell.beta, nCell.gamma, 0.25);
+            const idealSymmetry = getSymmetry(nCell.a, nCell.b, nCell.c, nCell.alpha, nCell.beta, nCell.gamma, BRUTUS_LIMITS.symmetryTolerance);
+            // ... and the tight label. A cell that is only NEARLY more symmetric
+            // (two axes 0.1 A apart, an angle 0.2 deg from 90) gets the loose
+            // label, fails as that system, and used to be tried as nothing else.
+            const tightSymmetry = getSymmetry(nCell.a, nCell.b, nCell.c, nCell.alpha, nCell.beta, nCell.gamma, BRUTUS_LIMITS.symmetryTightTolerance);
 
             // 3. Compare the "true" label to the original label
             const symmetryOrder = { 'cubic': 6, 'hexagonal': 5, 'tetragonal': 4, 'orthorhombic': 3, 'monoclinic': 2, 'triclinic': 1 };
@@ -113,6 +129,12 @@ function findTransformedSolutions(initialSolutions, data, state, postMessage_fun
 
                 refineAndTestSolution(newTrialCell);
             }
+            if (tightSymmetry !== idealSymmetry && symmetryOrder[tightSymmetry] > symmetryOrder[sol.system] &&
+                allowedSystems.includes(tightSymmetry)) {
+                refineAndTestSolution((tightSymmetry === 'orthorhombic')
+                    ? { system: tightSymmetry, a: nCell.a, b: nCell.b, c: nCell.c }
+                    : orientForSystem(nCell, tightSymmetry));
+            }
         } catch (e) {
             console.warn("Niggli-reduction post-processing failed for a solution:", e);
         }
@@ -123,8 +145,7 @@ function findTransformedSolutions(initialSolutions, data, state, postMessage_fun
             try {
                 const G = metricFromCell(sol); const Pt = transpose(tf.P); const Gprime = matMul(matMul(Pt, G), tf.P);
                 const candCell = cellFromMetric(Gprime);
-                const newSystem = getSymmetry(candCell.a, candCell.b, candCell.c, candCell.alpha, candCell.beta, candCell.gamma);
-                if (allowedSystems.includes(newSystem)) refineAndTestSolution(orientForSystem(candCell, newSystem));
+                tryAsItsSystems(candCell);
             } catch {}
         });
      
@@ -157,8 +178,7 @@ function findTransformedSolutions(initialSolutions, data, state, postMessage_fun
                 // A sub-cell is a different lattice: it does not inherit the
                 // parent's R flag (refinement probes R again by itself).
                 const candCell = { ...withoutLattice(sol), a: sol.a/h_div, b: (sol.b??sol.a)/k_div, c:(sol.c??sol.a)/l_div };
-                const newSystem = getSymmetry(candCell.a, candCell.b, candCell.c, candCell.alpha, candCell.beta, candCell.gamma);
-                if (allowedSystems.includes(newSystem)) refineAndTestSolution(orientForSystem(candCell, newSystem));
+                tryAsItsSystems(candCell);
             }
         }
         if (sol.system === 'orthorhombic' && allowedSystems.includes('hexagonal')) {

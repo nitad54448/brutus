@@ -159,3 +159,56 @@ test('a reader that leaves data out says so in notes', () => {
     const fullprof = plain(h.call('parseFullProfDatFile')('10 1 20\n1 2 3 4\n5 6 7 8\n'));
     assert.match(fullprof.notes.join(' '), /declares 11 points/);
 });
+
+test('line endings, titled FullProf headers and commented UXD files do not derail format detection', () => {
+    const detect = h.call('detectAndParseFile');
+    // CR-only line endings used to make the whole file one line: a one-point pattern.
+    const cr = plain(detect('old-mac.xy', '10 100\r10.02 110\r10.04 120\r'));
+    assert.deepEqual(cr.tth, [10, 10.02, 10.04]);
+    assert.deepEqual(cr.intensity, [100, 110, 120]);
+    // DBWS / FullProf style: the start-step-end triple followed by a title.
+    const counts = Array.from({ length: 10 }, (_, k) => 100 + 10 * k).join(' ');
+    const titled = plain(detect('titled.dat', `10.000 0.025 10.225 CPD RRRR PbSO4 Cu Ka X-ray data\n${counts}\n`));
+    assert.equal(titled.tth.length, 10);
+    assert.ok(Math.abs(titled.tth[9] - 10.225) < 1e-9);
+    assert.deepEqual(titled.intensity.slice(0, 3), [100, 110, 120]);
+    // A four-number first row is data, not a header with a title.
+    const twoColumn = plain(detect('plain.dat', '10 0.02 80 5\n11 0.03 81 6\n'));
+    assert.notEqual(twoColumn.tth.length, 10);
+    // A UXD file is one whatever it is called, and it may open with a ';' comment.
+    const uxd = plain(detect('converted.txt', '; comment\n_FILEVERSION=2\n_STEPSIZE=0.02\n_START=10\n_COUNTS\n100 110 120\n'));
+    assert.deepEqual(uxd.tth, [10, 10.02, 10.04]);
+});
+
+test('a pdCIF with several data blocks keeps each pattern on its own axis and says there are more', () => {
+    const two = plain(parseCif('data_a\n_pd_meas_2theta_range_min 5\n_pd_meas_2theta_range_inc 0.01\nloop_\n_pd_proc_intensity_net\n1\n2\n3\n' +
+        'data_b\n_pd_meas_2theta_range_min 50\n_pd_meas_2theta_range_inc 0.05\n_diffrn_radiation_wavelength 0.7093\nloop_\n_pd_meas_counts_total\n7\n8\n9\n'));
+    assert.deepEqual(two.tth, [5, 5.01, 5.02]);
+    assert.deepEqual(two.intensity, [1, 2, 3]);
+    assert.match(two.notes.join(' '), /2 patterns/);
+    // The doublet is the two strongest lines, not the two shortest: a K-beta entry is not K-alpha1.
+    const kbeta = plain(parseCif('data_x\nloop_\n_diffrn_radiation_wavelength\n_diffrn_radiation_wavelength_wt\n1.540562 1.0\n1.544390 0.5\n1.392220 0.01\n' +
+        'loop_\n_pd_meas_2theta_scan\n_pd_meas_counts_total\n10 100\n10.02 110\n'));
+    assert.equal(kbeta.radiation.ka1, 1.540562);
+    assert.equal(kbeta.radiation.ka2, 1.54439);
+    assert.equal(kbeta.radiation.ratio, 0.5);
+});
+
+test('the generic reader returns its format warnings as notes', () => {
+    const parse = h.call('parseDataFile');
+    const rows = Array.from({ length: 60 }, (_, k) => `${(k * 7.5).toFixed(2)} ${100 + k}`).join('\n');
+    const odd = plain(parse(rows, 'steps.xy'));
+    assert.match((odd.notes || []).join(' '), /step outside the usual/);
+    const fine = plain(parse(Array.from({ length: 60 }, (_, k) => `${(10 + k * 0.02).toFixed(2)} ${100 + k}`).join('\n'), 'fine.xy'));
+    assert.equal(fine.notes, undefined);
+});
+
+test('a GSAS export keeps large counts, and binary Philips files are refused by name', () => {
+    const build = h.call('buildExportContent');
+    const pattern = { tth: [10, 10.02, 10.04, 10.06], intensity: [12345678, 98765432, 5, 1234567] };
+    const back = h.call('parseGsasFile')(build('gsas', pattern).text);
+    assert.deepEqual(plain(back.intensity), pattern.intensity);
+    const detect = h.call('detectAndParseFile');
+    assert.throws(() => detect('scan.rd', '\u0000\u0001binary'), /binary/);
+    assert.throws(() => detect('scan.sd', 'whatever'), /\.udf/);
+});

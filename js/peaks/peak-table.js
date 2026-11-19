@@ -47,7 +47,7 @@ const updatePeakTable = () => {
             : peak.userConfirmedReal
                 ? `<button type="button" class="ka2-real-btn" data-index="${index}" title="Undo: let Kα2 detection flag this peak again" aria-label="Undo real mark on peak ${index + 1}">Kα₂?</button> `
                 : '';
-        row.innerHTML = `<td>${indexLabel}</td><td><input type="number" class="peak-tth-input" value="${peak.tth.toFixed(4)}" data-index="${index}" step="0.0001" aria-label="2θ of peak ${index + 1}"></td><td><input type="number" class="peak-d-input" value="${peak.d.toFixed(5)}" data-index="${index}" disabled aria-label="d of peak ${index + 1}"></td><td>${ka2Btn}<button class="delete-peak-btn" data-index="${index}" aria-label="Delete peak ${index + 1}">X</button></td>`;
+        row.innerHTML = `<td>${indexLabel}</td><td><input type="text" inputmode="decimal" autocomplete="off" spellcheck="false" class="peak-tth-input" value="${peak.tth.toFixed(4)}" data-index="${index}" step="0.0001" aria-label="2θ of peak ${index + 1}"></td><td><input type="number" class="peak-d-input" value="${peak.d.toFixed(5)}" data-index="${index}" disabled aria-label="d of peak ${index + 1}"></td><td>${ka2Btn}<button class="delete-peak-btn" data-index="${index}" title="Delete this peak" aria-label="Delete peak ${index + 1}">&times;</button></td>`;
         fragment.appendChild(row);
     });
     ui.peakListBody.appendChild(fragment);
@@ -73,7 +73,7 @@ ui.peakListBody.addEventListener('change', (e) => {
     if (isIndexing) return;
     if (e.target.classList.contains('peak-tth-input')) {
         const index = parseInt(e.target.dataset.index, 10); 
-        let tth = parseFloat(e.target.value); 
+        let tth = parseFloat(String(e.target.value).replace(',', '.')); 
         
         // Explicitly check for NaN or non-finite numbers before clamping
         // 2θ must lie in (0, 180): beyond that d is non-physical, and a saved

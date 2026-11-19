@@ -119,8 +119,10 @@ fn passes_limits(a: f32, c: f32, volume: f32) -> bool {
     if (!(a >= min_ax && a <= max_ax && c >= min_ax && c <= max_ax)) { return false; }
 
     let vol_diag = u32(clamp(volume, 0.0, 4.0e9));
-    atomicMin(&solution_counter[2], vol_diag);
-    atomicMax(&solution_counter[3], vol_diag);
+    // Load before store: nearly every permutation leaves both extremes where
+    // they are, and an atomic write on a shared word is not free.
+    if (vol_diag < atomicLoad(&solution_counter[2])) { atomicMin(&solution_counter[2], vol_diag); }
+    if (vol_diag > atomicLoad(&solution_counter[3])) { atomicMax(&solution_counter[3], vol_diag); }
 
     // Written as a positive test so a NaN volume is rejected too.
     return (volume >= config.f_params2.z && volume <= config.f_params.z);
@@ -287,7 +289,12 @@ fn emit(cell: RawHighSymSolution, hkl_linear_idx: u32) {
 // `sys` is a literal at every call site, so the compiler can fold the branch.
 fn solve_two(global_id: vec3<u32>, sys: u32) {
     if (atomicLoad(&solution_counter[0]) >= config.u_params2.z) {
-        mark_incomplete(config.u_params1.x + global_id.y);
+        // Only a real trial is lost. Padding invocations (index past the
+        // end in X or Y) must not mark a finished search as truncated.
+        if (global_id.x < arrayLength(&peak_combos) / 2u &&
+            config.u_params1.x + global_id.y < config.u_params2.y) {
+            mark_incomplete(config.u_params1.x + global_id.y);
+        }
         return;
     }
 
@@ -336,7 +343,12 @@ fn main_cubic(
     @builtin(global_invocation_id) global_id: vec3<u32>
 ) {
     if (atomicLoad(&solution_counter[0]) >= config.u_params2.z) {
-        mark_incomplete(config.u_params1.x + global_id.y);
+        // Only a real trial is lost. Padding invocations (index past the
+        // end in X or Y) must not mark a finished search as truncated.
+        if (global_id.x < arrayLength(&peak_combos) &&
+            config.u_params1.x + global_id.y < config.u_params2.y) {
+            mark_incomplete(config.u_params1.x + global_id.y);
+        }
         return;
     }
 

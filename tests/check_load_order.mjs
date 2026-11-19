@@ -18,7 +18,7 @@
 // as deferred. It also checks that index.html and the manifest agree, that no
 // name is declared twice in one context, and that no file in js/ is orphaned.
 //
-//   npm install --no-save typescript      (parser only; any recent version)
+//   npm install --no-save typescript@5      (parser only; the 5.x line: version 7 has no JavaScript API)
 //   node check_load_order.mjs
 //
 // Exit code 0 = clean, 1 = problems found, 2 = could not run.
@@ -85,7 +85,7 @@ try {
         process.exit(1);
     }
     console.log(`PASS: Manifest agreement and script linkage verified (${Object.values(contexts).map(f => f.length).join(' / ')} scripts loaded).`);
-    console.log('NOTE: TypeScript parser not installed (npm install --no-save typescript). Skipping deep AST TDZ analysis.');
+    console.log('NOTE: TypeScript parser not installed (npm install --no-save typescript@5). Skipping deep AST TDZ analysis.');
     process.exit(0);
 }
 

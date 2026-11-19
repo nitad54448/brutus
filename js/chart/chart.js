@@ -26,6 +26,15 @@ Chart.register({
     }
 });
 Chart.register({ id: 'verticalCursorLine', afterDraw: chart => { if (chart.tooltip?._active?.length) { let x = chart.tooltip._active[0].element.x; let yAxis = chart.scales.y; let ctx = chart.ctx; ctx.save(); ctx.beginPath(); ctx.moveTo(x, yAxis.top); ctx.lineTo(x, yAxis.bottom); ctx.lineWidth = 1; ctx.strokeStyle = 'rgba(156, 163, 175, 0.7)'; ctx.setLineDash([4, 4]); ctx.stroke(); ctx.restore(); } } });
+// Two toggles of the tool strip stand in for the modifier keys a touch screen
+// lacks: "Add peak" (a plain click or tap adds a peak, as Ctrl + click does)
+// and "Pan" (a plain drag moves the view, as Alt + drag does).
+const plotToggle = (id) => {
+    const el = (typeof document !== 'undefined' && document.getElementById) ? document.getElementById(id) : null;
+    return !!(el && el.checked);
+};
+const plotAddPeakMode = () => plotToggle('mode-add-peak');
+const plotPanMode = () => plotToggle('mode-pan');
 // Plugin that draws the "currently-edited peak" indicator as a thin
 // amber band across the full plot height. Implemented as a plugin
 // (not a bar dataset) because Chart.js bar geometry adds a small
@@ -63,15 +72,24 @@ const initializeChart = () => {
     const yb = yBoundsFor(workingExperimentalData.intensity);
     const ax = xAx(), ay = yAx();
 
+    // The colours of the plot live in the stylesheet (--plot-*, one set per
+    // theme): the tool strip shows the same values as a key, and both themes
+    // get marks that stand out from their background (the old red at 70%
+    // opacity was 2.6:1 on either).
+    const plotColor = (name, fallback) => {
+        try { return getComputedStyle(document.documentElement).getPropertyValue(name).trim() || fallback; }
+        catch (_) { return fallback; }
+    };
+    const dataColor = plotColor('--plot-data', '#6b7280');
     xrdChart = new Chart(ui.chartCanvas, {
         type: 'line',
         data: {
             datasets: [
-                { label: 'Intensity', data: experimentalPoints, borderColor: 'rgba(107, 114, 128, 0.7)', showLine: true, borderWidth: 0.75, pointRadius: 1.5, pointHoverRadius: 4, pointBackgroundColor: 'rgba(107, 114, 128, 0.7)' },
-                { type: 'bar', grouped: false, label: 'Observed Peaks', data: [], backgroundColor: 'rgba(239, 68, 68, 0.7)', barThickness: 1 },
-                { type: 'bar', grouped: false, label: 'Calculated Peaks', data: [], backgroundColor: 'rgba(59, 130, 246, 0.9)', barThickness: 1 },
-                { type: 'bar', grouped: false, label: 'Manual space group', data: [], backgroundColor: '#15716a', barThickness: 1 },
-                { label: 'Background', data: [], borderColor: '#885d18', borderWidth: 1.2, borderDash: [5, 3], pointRadius: 0 }
+                { label: 'Intensity', data: experimentalPoints, borderColor: dataColor, showLine: true, borderWidth: 0.9, pointRadius: 0, pointHoverRadius: 4, pointHitRadius: 5, pointBackgroundColor: dataColor },   // a line: a dot on each of 15,000 points made a thick, fuzzy trace
+                { type: 'bar', grouped: false, label: 'Observed Peaks', data: [], backgroundColor: plotColor('--plot-exp', '#c0271f'), barThickness: 1 },
+                { type: 'bar', grouped: false, label: 'Calculated Peaks', data: [], backgroundColor: plotColor('--plot-sol', '#1d5fd1'), barThickness: 1 },
+                { type: 'bar', grouped: false, label: 'Manual space group', data: [], backgroundColor: plotColor('--plot-sim', '#15716a'), barThickness: 1 },
+                { label: 'Background', data: [], borderColor: plotColor('--plot-bkg', '#885d18'), borderWidth: 1.2, borderDash: [5, 3], pointRadius: 0 }
             ]
         },
         options: {
@@ -84,7 +102,9 @@ const initializeChart = () => {
                     offset: false,
                     ticks: {
                         includeBounds: false,
-                        callback: (value) => Number(value).toLocaleString(undefined, { maximumFractionDigits: ax.digits })
+                        // 'en-US' on purpose: every other number on the page is written
+                        // with a decimal point, whatever the language of the browser.
+                        callback: (value) => Number(value).toLocaleString('en-US', { maximumFractionDigits: ax.digits, useGrouping: false })
                     },
                     grid: { drawOnChartArea: false, drawTicks: true, drawBorder: true }
                 },
@@ -102,7 +122,7 @@ const initializeChart = () => {
                             const real = ay.inv(value);
                             if (!isFinite(real)) return '';
                             if (Math.abs(real) >= 100000) return real.toExponential(1);
-                            return real.toLocaleString(undefined, { maximumFractionDigits: Math.abs(real) < 10 ? 2 : 0 });
+                            return real.toLocaleString('en-US', { maximumFractionDigits: Math.abs(real) < 10 ? 2 : 0 });
                         }
                     },
                     grid: { drawOnChartArea: false, drawTicks: true, drawBorder: true }
@@ -110,17 +130,23 @@ const initializeChart = () => {
             },
             plugins: {
                 zoom: {
+                    // Zooming or panning out stops at the full view. Without a
+                    // limit thirty turns of the wheel showed 2-theta from minus
+                    // to plus seven million degrees.
+                    limits: { x: { min: 'original', max: 'original' }, y: { min: 'original', max: 'original' } },
                     pan: { 
                         enabled: true, 
                         mode: 'xy', 
-                        modifierKey: 'alt',
+                        // The Pan toggle of the tool strip pans on a plain drag
+                        // (a touch screen has no Alt key).
+                        modifierKey: plotPanMode() ? null : 'alt',
                         onPanComplete: () => { updateAllMarkers(); } 
                     },
                     zoom: { 
                         wheel: { enabled: true }, 
                         pinch: { enabled: true }, 
                         drag: { 
-                            enabled: true,
+                            enabled: !plotPanMode(),
                             backgroundColor: 'rgba(59, 130, 246, 0.15)',
                             borderColor: 'rgba(59, 130, 246, 0.5)',
                             borderWidth: 1

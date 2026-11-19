@@ -64,6 +64,7 @@ const calculateFiguresOfMerit = (q_calc_sorted, peaks_for_merit, impurity_peaks,
     if (!q_calc_sorted || q_calc_sorted.length === 0) return { m20: 0, fN: 0 };
     const N = peaks_for_merit.length; if (N === 0) return { m20: 0, fN: 0 };
     let N_indexed = 0, sum_delta_q = 0, sum_delta_tth = 0;
+    let q_line_of_last = -Infinity;   // calculated line that indexes the N-th peak, if any
     const q_n = peaks_for_merit[N - 1].q; const tth_n_deg = peaks_for_merit[N - 1].tth;
     for (let i = 0; i < N; i++) {
         const obs_peak = peaks_for_merit[i]; const q_o = obs_peak.q; const tth_o_deg = obs_peak.tth;
@@ -73,6 +74,7 @@ const calculateFiguresOfMerit = (q_calc_sorted, peaks_for_merit, impurity_peaks,
         const diff_q = Math.abs(q_o - q_c);
         if (diff_q < tolerance_q) {
             N_indexed++; sum_delta_q += diff_q;
+            if (i === N - 1) q_line_of_last = q_c;
             const sinThetaSq_c = (q_c * wavelength**2) / 4;
             if (sinThetaSq_c >= 0 && sinThetaSq_c <= 1) {
                 const tth_c_rad = 2 * Math.asin(Math.sqrt(sinThetaSq_c));
@@ -83,13 +85,18 @@ const calculateFiguresOfMerit = (q_calc_sorted, peaks_for_merit, impurity_peaks,
     }
     if (N - N_indexed > impurity_peaks || N_indexed === 0) return { m20: 0, fN: 0 };
     const avg_delta_q = sum_delta_q / N_indexed;
-    const N_calc_M = countLE(q_calc_sorted, q_n);
+    // N_calc: the calculated lines up to the N-th observed line, INCLUDING the
+    // line that indexes it. Cutting at the observed q alone left that line out
+    // whenever the peak sat a little below it, so N_calc could be smaller than
+    // the number of indexed peaks and M changed by 1/N_calc with the SIGN of
+    // the last peak's error. One limit serves M(N) and F(N).
+    const q_limit = Math.max(q_n, q_line_of_last) * (1 + 1e-9);
+    const N_calc_M = countLE(q_calc_sorted, q_limit);
     // An exact fit is the best fit, not a failed one. Keep the score finite
     // because downstream ranking deliberately rejects non-finite merits.
     const mN = N_calc_M > 0 ? q_n / (2 * Math.max(avg_delta_q, BRUTUS_LIMITS.meritResidualFloor) * N_calc_M) : 0;
     const avg_delta_tth = sum_delta_tth / N_indexed;
-    const q_limit_fN = (4 * Math.sin(tth_n_deg * RAD / 2)**2) / (wavelength**2);
-    const N_calc_FN = countLE(q_calc_sorted, q_limit_fN * 1.0001);
+    const N_calc_FN = N_calc_M;
     // Smith & Snyder: F_N = (1/<|Δ2θ|>) · N / N_poss, N = ALL observed lines
     // considered (not just the indexed ones), as other programs report it.
     const fN = N_calc_FN > 0 ? N / (Math.max(avg_delta_tth, BRUTUS_LIMITS.meritResidualFloor) * N_calc_FN) : 0;
@@ -306,14 +313,21 @@ function peaksAtWavelength(peaks, wavelength) {
 }
 function getSortedPeaks(peaks, wavelength) {
     const atWl = peaksAtWavelength(peaks, wavelength);
+    // A peak that STILL carries its own wavelength here could not be mapped:
+    // sin(theta) * wavelength / lambda >= 1 (above ~175 deg for a Ka1 line
+    // against the Ka mean). Its 1/d^2 is beyond what this wavelength reaches,
+    // so no calculated line can ever match it. It is left out of the fit
+    // rather than counted against every cell as an unindexed line.
+    // original_index still addresses atWl, so tth_obs_rad keeps every peak.
+    const unmappable = (p) => p && p.lambda > 0 && p.lambda !== wavelength;
     const peaks_sorted_by_q = atWl.map((p, i) => {
         const q = (4 * Math.sin(p.tth * RAD / 2)**2) / (wavelength**2);
         return {...p, original_index: i, q: q};
-    }).sort((a,b) => a.q - b.q);
+    }).filter(p => !unmappable(p)).sort((a,b) => a.q - b.q);
     const q_obs = new Float64Array(peaks_sorted_by_q.map(p => p.q));
     const original_indices = peaks_sorted_by_q.map(p => p.original_index);
     const tth_obs_rad = new Float64Array(atWl.map(p => p.tth * RAD));
     let tth_max_deg = -Infinity;
-    for (const p of atWl) if (p.tth > tth_max_deg) tth_max_deg = p.tth;
+    for (const p of peaks_sorted_by_q) if (p.tth > tth_max_deg) tth_max_deg = p.tth;
     return { q_obs, original_indices, tth_obs_rad, peaks_sorted_by_q, tth_max_deg };
 }

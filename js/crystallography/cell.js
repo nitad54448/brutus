@@ -78,10 +78,10 @@ const getCellGeometryKey = (cell) => {
         case 'orthorhombic': 
             return `${std.system}_${[std.a,std.b,std.c].sort((x, y) => x - y).map(p => p.toFixed(P)).join('_')}`;
         case 'monoclinic': 
-            const ac = [std.a, std.c].sort((x, y) => x - y).map(p => p.toFixed(P)).join('_');
-            return `${std.system}_${ac}_${std.b.toFixed(P)}_${std.beta.toFixed(P)}`; 
+            const ac = [std.a, std.c ?? std.a].sort((x, y) => x - y).map(p => p.toFixed(P)).join('_');
+            return `${std.system}_${ac}_${(std.b ?? std.a).toFixed(P)}_${(std.beta ?? 90).toFixed(P)}`; 
         case 'triclinic': 
-            return `${std.system}_${[std.a, std.b, std.c, std.alpha, std.beta, std.gamma]
+            return `${std.system}_${[std.a, std.b ?? std.a, std.c ?? std.a, std.alpha ?? 90, std.beta ?? 90, std.gamma ?? 90]
                 .map(v => v.toFixed(P)).join('_')}`;
         default:
             return null;

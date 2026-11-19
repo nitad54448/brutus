@@ -81,7 +81,7 @@ try {
                 ['monoclinic',4,[[1,0,0],[0,1,0],[0,0,1],[1,0,1]]],
                 ['triclinic',5,[[1,0,0],[0,1,0],[0,0,1],[0,1,1],[1,0,1],[1,1,0]]],
             ];
-            const recovered = [];
+            const recovered = [], exactFill = [];
             for (const [system, kernelIndex, hkls] of probes) {
                 const [url, entry] = kernels[kernelIndex];
                 await engine.loadShader(url + APP_VERSION_QS); await engine.createPipeline(entry);
@@ -93,7 +93,7 @@ try {
                 const packed = new Float32Array(hkls.length * cfg.hklFloats);
                 hkls.forEach((h,i) => HKL_PACKERS[system].pack(packed,i,...h));
                 const cells = [];
-                await engine._runSolver(cfg, new Float32Array(qs), packed,
+                const complete = await engine._runSolver(cfg, new Float32Array(qs), packed,
                     new Uint32Array(hkls.map((_,i)=>i)), null, new Float32Array(qs.map(()=>0.002)),
                     () => {}, {stop:false}, {hklPacking:HKL_PACKING,wavelength:1.54,tth_error:0.04,
                         max_volume:400,fom_threshold:1.25,impurity_peaks:0,max_solutions:1000,gpu_peaks_count:qs.length},
@@ -103,12 +103,30 @@ try {
                     Math.abs((c.alpha??90)-truth.alpha)<0.01 && Math.abs((c.gamma??(system==='hexagonal'?120:90))-truth.gamma)<0.01)) {
                     throw Error(system + ' GPU dispatch did not recover the known cell');
                 }
+                // The same search with a candidate buffer of EXACTLY the size it
+                // needs. Nothing is turned away, so it is a complete search --
+                // but the dispatch is padded (far more threads than trials), and
+                // padding threads that start once the buffer is full used to
+                // mark the run incomplete: "truncated at 100%".
+                const exact = await engine._runSolver(cfg, new Float32Array(qs), packed,
+                    new Uint32Array(hkls.map((_,i)=>i)), null, new Float32Array(qs.map(()=>0.002)),
+                    () => {}, {stop:false}, {hklPacking:HKL_PACKING,wavelength:1.54,tth_error:0.04,
+                        max_volume:400,fom_threshold:1.25,impurity_peaks:0,max_solutions:complete.cellsEmitted,gpu_peaks_count:qs.length},
+                    () => {});
+                exactFill.push({ system, emitted: complete.cellsEmitted, again: exact.cellsEmitted, stoppedEarly: exact.stoppedEarly, fraction: exact.searchedFraction });
                 recovered.push(system);
             }
-            return {kernels:kernels.length, recovered};
+            return {kernels:kernels.length, recovered, exactFill};
         })()`);
         assert.equal(checked.kernels, 6);
         assert.equal(checked.recovered.length, 6);
+        for (const run of checked.exactFill) {
+            assert.ok(run.emitted > 0 && run.again === run.emitted, JSON.stringify(run));
+            assert.equal(run.stoppedEarly, false, 'a search that fills its buffer exactly is complete: ' + JSON.stringify(run));
+            assert.equal(run.fraction, 1, JSON.stringify(run));
+        }
+        console.log('PASS: a candidate buffer filled exactly by a finished search is not reported as truncated (' +
+            checked.exactFill.map(r => `${r.system} ${r.emitted}`).join(', ') + ').');
         console.log('PASS: six real WebGPU pipelines compile and recover known cells in every crystal system.');
     }
     const pattern = readFileSync('test_files/monoclinic_test_1.xy', 'utf8');
@@ -178,7 +196,10 @@ try {
         await new Promise(resolve => setTimeout(resolve, 150));
     })()`);
     assert.ok(await evaluate(`selectedSolution && displayedSolutions.length === 1 && manualSG.lines.length > 0 && workspaceHistory.length === 1 && workspaceLog.some(entry => entry.message.includes('Opened project'))`));
+    // Restoring a run replaces a session that holds a solution: it asks first.
     await evaluate(`showWorkspaceView('history'); document.querySelector('#workspace-history button').click()`);
+    assert.ok(await evaluate(`document.getElementById('notice-overlay').classList.contains('open') && /Restoring this run/.test(document.getElementById('notice-text').textContent)`));
+    await evaluate(`document.getElementById('notice-confirm').click()`);
     assert.ok(await evaluate(`workspaceView === 'plot' && !!selectedSolution && manualSG.lines.length > 0`));
     assert.ok(await evaluate(`(() => {
         const line = manualSG.lines[0];

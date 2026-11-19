@@ -52,7 +52,7 @@ const explainNoSolutions = (gpuDiags, cpuDiags, ctx) => {
         } else if (d.nPeaksScored > 0 && d.peaksInBudget < d.nPeaksScored) {
             reasons.push(`${label}cells of plausible size were found, but the best one matched only ` +
                          `${d.peaksInBudget} of ${d.nPeaksScored} peaks within the error budget — ` +
-                         `raise 2θ Error, or raise the GPU FoM threshold`);
+                         `raise 2θ Error, or raise FoM Tolerance`);
         } else {
             // Reached only when cells of plausible size passed the FoM gate
             // yet nothing survived refinement on the CPU side.
@@ -68,20 +68,20 @@ const explainNoSolutions = (gpuDiags, cpuDiags, ctx) => {
             reasons.push(`${label}no trial cells were generated at all — check that peaks are present in the 2θ range`);
         } else if (!d.volPassed) {
             if (d.volumeTooLarge && d.volOverMin) {
-                reasons.push(`${label}all ${trials.toLocaleString()} trial cells exceeded Max Volume ` +
+                reasons.push(`${label}all ${trials.toLocaleString('en-US')} trial cells exceeded Max Volume ` +
                              `(${Math.round(d.max_volume)} Å³; smallest was ${Math.round(d.volOverMin)} Å³) — raise Max Volume`);
             } else {
-                reasons.push(`${label}none of the ${trials.toLocaleString()} trial cells had a physically ` +
+                reasons.push(`${label}none of the ${trials.toLocaleString('en-US')} trial cells had a physically ` +
                              `plausible volume — check the wavelength and the peak list`);
             }
         } else if (!d.refined) {
-            reasons.push(`${label}${d.volPassed.toLocaleString()} cells were the right size, but the best one ` +
+            reasons.push(`${label}${d.volPassed.toLocaleString('en-US')} cells were the right size, but the best one ` +
                          `indexed only ${d.bestIndexed || 0} peaks — raise 2θ Error, or remove spurious peaks`);
         } else if (d.bestM20 !== null && d.bestM20 !== undefined) {
             reasons.push(`${label}the best refined cell reached M(20) = ${d.bestM20.toFixed(2)}, below the ` +
                          `${d.min_m20} threshold — the peak list probably contains impurity or spurious peaks`);
         } else {
-            reasons.push(`${label}${trials.toLocaleString()} cells were tested and none passed refinement — ` +
+            reasons.push(`${label}${trials.toLocaleString('en-US')} cells were tested and none passed refinement — ` +
                          `raise 2θ Error, or add more peaks`);
         }
     }

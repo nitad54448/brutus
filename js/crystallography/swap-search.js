@@ -119,7 +119,7 @@ function _swapEvalFoM(cell, ctx) {
         const out = new Array(n);
         for (let i = 0; i < n; i++) {
             const p = peaks[i];
-            const tc = p.tth - z;
+            const tc = Math.min(180 - 1e-4, Math.max(1e-4, p.tth - z));
             out[i] = { ...p, tth: tc, q: (4 * Math.sin(tc * RAD / 2) ** 2) / (wavelength ** 2) };
         }
         return out;
@@ -175,10 +175,12 @@ function _swapRound(sol, data, state, cfg) {
     const zcol = new Float64Array(nAll);    // zero-shift design column
     const tthRad = new Array(nAll);
     for (let i = 0; i < nAll; i++) {
-        const t = peaks_sorted_by_q[i].tth;
+        const p = peaks_sorted_by_q[i];
+        const t = p.tth;
         const tr = t * RAD;
+        const tc = Math.min(180 - 1e-4, Math.max(1e-4, t - z));
         tthRad[i] = tr;
-        qc[i] = (4 * Math.sin((t - z) * RAD / 2) ** 2) / (wavelength ** 2);
+        qc[i] = (4 * Math.sin(tc * RAD / 2) ** 2) / (wavelength ** 2);
         // Mirrors refineAndTestSolution: raw q when the zero is a fitted column,
         // zero-corrected q when the zero is held fixed.
         rhs[i] = refineZero ? (4 * Math.sin(tr / 2) ** 2) / (wavelength ** 2) : qc[i];
@@ -239,7 +241,7 @@ function _swapRound(sol, data, state, cfg) {
     visited.add(start.join(','));
 
     const labels = new Int32Array(nAll);
-    const cellSeen = new Set();
+    const cellSeen = new Map();
     const results = [];
     let fits = 0;
 
@@ -273,8 +275,10 @@ function _swapRound(sol, data, state, cfg) {
         if (!cell) continue;
 
         const key = getSolutionKey(cell);
-        if (!key || cellSeen.has(key)) continue;
-        cellSeen.add(key);
+        if (!key) continue;
+        const prev = cellSeen.get(key);
+        if (prev && (cell.nPaired < prev.nPaired ||
+            (cell.nPaired === prev.nPaired && cell._resid >= prev._resid - 1e-12))) continue;
         cell._swaps = dims
             .map((d, k) => (r[k] === 0 ? null : {
                 tth: peaks_sorted_by_q[d.i].tthObs ?? peaks_sorted_by_q[d.i].tth,
@@ -282,7 +286,13 @@ function _swapRound(sol, data, state, cfg) {
                 to: `(${lines[d.cands[r[k]]].h},${lines[d.cands[r[k]]].k},${lines[d.cands[r[k]]].l})`,
             }))
             .filter(Boolean);
-        results.push(cell);
+        if (prev) {
+            const at = results.indexOf(prev);
+            if (at >= 0) results[at] = cell; else results.push(cell);
+        } else {
+            results.push(cell);
+        }
+        cellSeen.set(key, cell);
     }
 
     // ---- 6. stage 2: full M20 for the best cheap fits only -----------------

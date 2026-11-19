@@ -26,12 +26,49 @@ document.addEventListener('click', () => {
     contextMenu.style.display = 'none';
 });
 // 3. Action: Erase Solution
+// Erase is immediate, and one slip of the mouse in the Solution menu used to
+// cost a solution for good. The last erased solution can be put back: by the
+// Undo button of the message that follows, or with Ctrl+Z. It is forgotten as
+// soon as the list is rebuilt by something else (a run, a load, a project).
+let lastErased = null;   // { solution, index, list, marks }
+const undoErase = () => {
+    const undo = lastErased;
+    lastErased = null;
+    if (!undo || isIndexing || solutions !== undo.list || solutions.includes(undo.solution)) return false;
+    // The pair marks the erase removed from the other rows.
+    for (const [sol, alt, altOf] of undo.marks) {
+        if (alt) sol._symAlt = alt; else delete sol._symAlt;
+        if (altOf) sol._symAltOf = altOf; else delete sol._symAltOf;
+    }
+    solutions.splice(Math.min(undo.index, solutions.length), 0, undo.solution);
+    displayedSolutions = listedSolutions();
+    ui.reportButton.disabled = false;
+    const hbReport = document.getElementById('hb-report');
+    if (hbReport) hbReport.disabled = false;
+    if (ui.solutionsLed.classList.contains('gray')) ui.solutionsLed.className = 'led-indicator green';
+    updateSolutionsTable();
+    applySolutionSelection(undo.solution);
+    updateAllMarkers();
+    if (typeof refreshWorkspaceStatus === 'function') refreshWorkspaceStatus();
+    showStatus('Solution restored.', 'success', 3000);
+    return true;
+};
+document.addEventListener('keydown', (e) => {
+    if (!lastErased || !(e.ctrlKey || e.metaKey) || e.shiftKey || String(e.key).toLowerCase() !== 'z') return;
+    const el = e.target;
+    // In a field Ctrl+Z belongs to the field.
+    if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable)) return;
+    if (undoErase()) e.preventDefault();
+});
 document.getElementById('ctx-erase').addEventListener('click', () => {
     const target = ctxTargetSolution();
     if (target) {
         // Remove from main list by identity, not by rendered row index.
         const k = solutions.indexOf(target);
+        // Before anything is changed: what Undo needs to put back.
+        const marksBefore = solutions.map(sol => [sol, sol._symAlt, sol._symAltOf]);
         if (k > -1) solutions.splice(k, 1);
+        lastErased = k > -1 ? { solution: target, index: k, list: solutions, marks: marksBefore.filter(m => m[0] !== target) } : null;
         // Its partner in a sieve pair (js/indexing/solutions.js) no longer has
         // a second description listed: drop the mark that names it.
         if (target._symAlt || target._symAltOf) {
@@ -44,8 +81,7 @@ document.getElementById('ctx-erase').addEventListener('click', () => {
         }
 
         // Re-sync displayed list
-        displayedSolutions = solutions.slice(0, MAX_DISPLAYED_SOLUTIONS);
-        foundSolutionMap.clear();
+        displayedSolutions = listedSolutions();
 
         if (selectedSolution === target) {
             applySolutionSelection(null);
@@ -62,5 +98,9 @@ document.getElementById('ctx-erase').addEventListener('click', () => {
         updateAllMarkers(); // Clear blue lines if we deleted the selected one
         if (typeof refreshWorkspaceStatus === 'function') refreshWorkspaceStatus();
         ctxMenuTargetIndex = -1;
+        if (lastErased) {
+            const what = `${target.system} cell, V ${Number(target.volume || 0).toFixed(0)} \u00C5\u00B3, M20 ${Number(target.m20 || 0).toFixed(1)}`;
+            showStatus(`Erased the ${what}.`, 'info', 12000, { label: 'Undo (Ctrl+Z)', run: undoErase });
+        }
     }
 });

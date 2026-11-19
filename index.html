@@ -90,12 +90,44 @@
     <script>
     document.addEventListener('DOMContentLoaded', () => {
         const query = typeof APP_VERSION_QS === 'string' ? APP_VERSION_QS : '';
-        for (const tag of document.querySelectorAll('script[type="application/x-brutus"]')) {
+        // A script that fails to load, or throws while it loads, used to leave a
+        // page that looked normal and was half dead (the scripts after it abort
+        // one by one). Say so, in plain markup that depends on no app code.
+        const problems = [];
+        const bootProblem = (what) => {
+            if (!problems.includes(what)) problems.push(what);
+            let banner = document.getElementById('boot-error');
+            if (!banner) {
+                banner = document.createElement('div');
+                banner.id = 'boot-error';
+                banner.setAttribute('role', 'alert');
+                banner.style.cssText = 'position:fixed;top:0;left:0;right:0;z-index:99999;padding:8px 14px;' +
+                    'background:#b91c1c;color:#fff;font:14px/1.4 system-ui,sans-serif';
+                document.body.appendChild(banner);
+            }
+            banner.textContent = 'Brutus did not load completely: ' + problems.join('; ') +
+                '. Reload with Ctrl+F5. If this stays, a file is missing or blocked.';
+        };
+        const onBootError = (e) => {
+            const where = e && e.filename ? ' (' + String(e.filename).split('/').pop().split('?')[0] + ')' : '';
+            bootProblem('error while starting' + where + ': ' + (e && e.message ? e.message : 'unknown'));
+        };
+        window.addEventListener('error', onBootError);
+        const tags = document.querySelectorAll('script[type="application/x-brutus"]');
+        tags.forEach((tag, i) => {
+            const src = tag.getAttribute('src');
             const script = document.createElement('script');
-            script.src = tag.getAttribute('src') + query;
+            script.src = src + query;
             script.async = false;
+            script.onerror = () => bootProblem('could not load ' + src);
+            // Start-up is over once the last script has run (or failed).
+            if (i === tags.length - 1) {
+                const done = () => window.removeEventListener('error', onBootError);
+                script.addEventListener('load', done);
+                script.addEventListener('error', done);
+            }
             document.body.appendChild(script);
-        }
+        });
     }, { once: true });
     </script>
     <link href="css/inter-font.css" rel="stylesheet">
@@ -135,6 +167,7 @@
         <label class="theme-switch"><input id="theme-toggle" type="checkbox" role="switch"><span class="track" aria-hidden="true"><i></i></span><span>Dark</span></label>
     </header>
     <input id="project-input" type="file" accept=".brutus,.json" hidden>
+    <div id="progress-bar-container" class="hidden" role="progressbar" aria-label="Indexing progress" aria-valuemin="0" aria-valuemax="100"><div id="progress-bar"></div></div>
 
 
     <div id="app-container">
@@ -190,18 +223,18 @@
                 </div>
             </div>
 
-            <div class="tab-buttons">
-                <button class="tab-btn active" data-tab="data" title="Pattern and radiation">Data</button>
-                <button class="tab-btn" data-tab="peaks" title="Background and peak positions">Peaks</button>
-                <button class="tab-btn" data-tab="parameters" title="Search limits and crystal systems">Indexing</button>
-                <button class="tab-btn" data-tab="solutions" title="Candidate cells and space groups">
+            <div class="tab-buttons" role="tablist" aria-label="Workflow steps">
+                <button class="tab-btn active" role="tab" aria-selected="true" aria-controls="data-tab-content" data-tab="data" title="Pattern and radiation">Data</button>
+                <button class="tab-btn" role="tab" aria-selected="false" aria-controls="peaks-tab-content" data-tab="peaks" title="Background and peak positions">Peaks</button>
+                <button class="tab-btn" role="tab" aria-selected="false" aria-controls="parameters-tab-content" data-tab="parameters" title="Search limits and crystal systems">Indexing</button>
+                <button class="tab-btn" role="tab" aria-selected="false" aria-controls="solutions-tab-content" data-tab="solutions" title="Candidate cells and space groups">
                     Solutions
-                    <span id="solutions-led" class="led-indicator gray" aria-label="Solutions status indicator"></span>
+                    <span id="solutions-led" class="led-indicator gray" role="img" aria-label="No solutions yet"></span>
                 </button>
             </div>
 
             <div class="tab-content-panels">
-                <div id="data-tab-content" class="tab-content-panel active">
+                <div id="data-tab-content" class="tab-content-panel active" role="tabpanel">
                     <div class="control-group full-width">
                         <h3 class="section-title">Pattern</h3>
                         <input type="file" id="file-input" class="hidden" accept=".xy,.csv,.txt,.dat,.asc,.prn,.xrdml,.xml,.brml,.ras,.esd,.std,.udf,.uxd,.xra,.gsa,.cif">
@@ -211,19 +244,21 @@
                         <h3 class="section-title">2&theta; range</h3>
 
 
-                            <div class="slider-group">
+                            <div class="slider-group has-entry">
                                 <label for="tth-min-slider" class="control-label">2θ Min</label>
                                 <div class="slider-value-track">
                                     <input type="range" id="tth-min-slider" class="custom-slider" disabled>
                                     <span id="tth-min-value" class="slider-value-display">-</span>
                                 </div>
+                                <input type="text" inputmode="decimal" autocomplete="off" spellcheck="false" class="control-input tth-entry" data-tth-entry="min" step="0.01" aria-label="2θ minimum (°)" title="Type the lower 2θ limit of the range used" disabled>
                             </div>
-                            <div class="slider-group">
+                            <div class="slider-group has-entry">
                                 <label for="tth-max-slider" class="control-label">2θ Max</label>
                                 <div class="slider-value-track">
                                     <input type="range" id="tth-max-slider" class="custom-slider" disabled>
                                     <span id="tth-max-value" class="slider-value-display">-</span>
                                 </div>
+                                <input type="text" inputmode="decimal" autocomplete="off" spellcheck="false" class="control-input tth-entry" data-tth-entry="max" step="0.01" aria-label="2θ maximum (°)" title="Type the upper 2θ limit of the range used" disabled>
                             </div>
                             
                             
@@ -232,71 +267,45 @@
                         <h3 class="section-title">Radiation</h3>
     <div class="parameter-grid">
         <div>
-<label for="wavelength-preset" class="control-label">Radiation Preset</label>
+<label for="wavelength-preset" class="control-label" title="Kα (average): an unresolved or partly resolved Kα1/Kα2 doublet, as a laboratory tube without a monochromator gives. Kα1: monochromated radiation, or a pattern already stripped of Kα2.">Radiation Preset</label>
 <select id="wavelength-preset" class="control-select">
-    <option value="Cu_ka1">Cu Ka1</option>
-    <option value="Cu_avg" selected>Cu K-alpha (Avg)</option>
-    <option value="Co_ka1">Co Ka1</option>
-    <option value="Co_avg">Co K-alpha (Avg)</option>
-    <option value="Fe_ka1">Fe Ka1</option>
-    <option value="Fe_avg">Fe K-alpha (Avg)</option>
-    <option value="Mo_ka1">Mo Ka1</option>
-    <option value="Mo_avg">Mo K-alpha (Avg)</option>
-    <option value="Ag_ka1">Ag Ka1</option>
-    <option value="Ag_avg">Ag K-alpha (Avg)</option>
-    <option value="Cr_ka1">Cr Ka1</option>
-    <option value="Cr_avg">Cr K-alpha (Avg)</option>
+    <option value="Cu_ka1">Cu Kα₁</option>
+    <option value="Cu_avg" selected>Cu Kα (average)</option>
+    <option value="Co_ka1">Co Kα₁</option>
+    <option value="Co_avg">Co Kα (average)</option>
+    <option value="Fe_ka1">Fe Kα₁</option>
+    <option value="Fe_avg">Fe Kα (average)</option>
+    <option value="Mo_ka1">Mo Kα₁</option>
+    <option value="Mo_avg">Mo Kα (average)</option>
+    <option value="Ag_ka1">Ag Kα₁</option>
+    <option value="Ag_avg">Ag Kα (average)</option>
+    <option value="Cr_ka1">Cr Kα₁</option>
+    <option value="Cr_avg">Cr Kα (average)</option>
     <option value="custom">Custom (Monochromatic)</option>
 </select>
 
 </div>
 <div>
     <label for="wavelength" class="control-label">Wavelength (Å)</label>
-    <input type="number" id="wavelength" class="control-input">
+    <input type="text" inputmode="decimal" autocomplete="off" spellcheck="false" id="wavelength" class="control-input">
 </div>
     </div>
     
     <label class="checkbox-label" style="margin-top: 1rem; margin-bottom: 0.5rem;">
     <input type="checkbox" id="strip-ka2-checkbox">
-    <span>Strip K-alpha2</span> </label>
-
-
-                    </div>
-                    <div class="control-group full-width">
-                        <h3 class="section-title">Search parameters</h3>
-    <div class="parameter-grid">
-        <div>
-            <label for="max-volume" class="control-label">Max Volume (Å³)</label>
-            <input type="number" id="max-volume" class="control-input">
-        </div>
-        <div>
-            <label for="impurity-peaks" class="control-label">Impurity Peaks</label>
-            <input type="number" id="impurity-peaks" class="control-input">
-        </div>
-    </div>
-
-    <div class="parameter-grid" style="margin-top: 1rem; align-items: end;">
-        <div>
-            <label for="tth-error" class="control-label">2θ Error (°)</label>
-            <input type="number" id="tth-error" class="control-input">
-        </div>
-        <label class="checkbox-label" style="padding-bottom: 0.5rem;">
-            <input type="checkbox" id="refine-zero-checkbox" checked>
-            <span>Refine Zero Error</span>
-        </label>
-    </div>
+    <span>Strip Kα₂</span> </label>
 
 
                     </div>
                 </div>
 
-                <div id="peaks-tab-content" class="tab-content-panel">
+                <div id="peaks-tab-content" class="tab-content-panel" role="tabpanel">
                      <div class="control-group" style="width: 100%; flex-grow: 1; display: flex; flex-direction: column;">
                         <div id="peak-controls" class="hidden" style="display: flex; flex-direction: column; flex-grow: 1;">
                             <h3 class="section-title">Peak search</h3>
                             
                             <div class="slider-group">
-                                <label for="peak-threshold-slider" class="control-label">Min peak (%)</label>
+                                <label for="peak-threshold-slider" class="control-label" title="Smallest peak kept, as a percentage of the strongest peak above the background.">Min peak (%)</label>
                                 <div class="slider-value-track">
                                     <input type="range" id="peak-threshold-slider" class="custom-slider">
                                     <span id="peak-threshold-value" class="slider-value-display">2.0</span>
@@ -304,7 +313,7 @@
                             </div>
 
                             <div class="slider-group">
-                                <label for="peak-prominence-slider" class="control-label" title="Rejects a maximum unless the valley beside it drops by at least this fraction of its own height. A fully resolved peak scores near 100%, an unresolved shoulder about 50%, a noise spike on a flank about 25%. Unlike a minimum-separation rule this keeps genuinely resolved close reflections. 0 disables the test.">Prom. (%)</label>
+                                <label for="peak-prominence-slider" class="control-label" title="Rejects a maximum unless the valley beside it drops by at least this fraction of its own height. A fully resolved peak scores near 100%, an unresolved shoulder about 50%, a noise spike on a flank about 25%. Unlike a minimum-separation rule this keeps genuinely resolved close reflections. 0 disables the test.">Prominence (%)</label>
                                 <div class="slider-value-track">
                                     <input type="range" id="peak-prominence-slider" class="custom-slider">
                                     <span id="peak-prominence-value" class="slider-value-display">25</span>
@@ -312,7 +321,7 @@
                             </div>
                             
                             <div class="slider-group">
-                                <label for="ball-radius-slider" class="control-label" title="Rolling-ball background window, expressed in reciprocal space (Q = 4&#960;sin&#952;/&#955;). Independent of the scan step, so the same value gives the same background on data measured at any resolution.">Radius (&#197;&#8315;&#185;)</label>
+                                <label for="ball-radius-slider" class="control-label" title="Rolling-ball background window, expressed in reciprocal space (Q = 4&#960;sin&#952;/&#955;). Independent of the scan step, so the same value gives the same background on data measured at any resolution.">Bkg radius (&#197;&#8315;&#185;)</label>
                                 <div class="slider-value-track">
                                     <input type="range" id="ball-radius-slider" class="custom-slider">
                                     <span id="ball-radius-value" class="slider-value-display">0.100</span>
@@ -320,7 +329,7 @@
                             </div>
                             
                             <div class="slider-group">
-                                <label for="smoothing-width-slider" class="control-label" title="Moving-average half-width applied before the rolling-ball erosion, in reciprocal space (Q = 4&#960;sin&#952;/&#955;). Same units as Radius, so the two are directly comparable: keep this well below Radius or the smoothing erodes the peaks. 0 disables smoothing.">Smooth. (&#197;&#8315;&#185;)</label>
+                                <label for="smoothing-width-slider" class="control-label" title="Moving-average half-width applied before the rolling-ball erosion, in reciprocal space (Q = 4&#960;sin&#952;/&#955;). Same units as Radius, so the two are directly comparable: keep this well below Radius or the smoothing erodes the peaks. 0 disables smoothing.">Smoothing (&#197;&#8315;&#185;)</label>
                                 <div class="slider-value-track">
                                     <input type="range" id="smoothing-width-slider" class="custom-slider">
                                     <span id="smoothing-width-value" class="slider-value-display">0.010</span>
@@ -330,7 +339,7 @@
                             <div id="peak-table-container" class="hidden" style="flex-grow: 1; min-height: 0;">
                                 <div id="ka2-warning-banner" class="ka2-warning-banner" style="display:none;"></div>
                                 <table class="peak-table">
-                                    <thead><tr><th>#</th><th>2θ Obs (°)</th><th>d (Å)</th><th>Del</th></tr></thead>
+                                    <thead><tr><th>#</th><th>2θ Obs (°)</th><th>d (Å)</th><th><span class="visually-hidden">Delete</span></th></tr></thead>
                                     <tbody id="peak-list-body"></tbody>
                                 </table>
                             </div>
@@ -339,11 +348,34 @@
                 </div>
 
 
-                <div id="parameters-tab-content" class="tab-content-panel">
-                    <div class="control-group" style="width: 100%; border-top: none; padding-top: 0;">
+                <div id="parameters-tab-content" class="tab-content-panel" role="tabpanel">
+                    <div class="control-group full-width">
+                        <h3 class="section-title">Search limits</h3>
+                        <div class="parameter-grid">
+                            <div>
+                                <label for="max-volume" class="control-label" title="Largest cell volume accepted. Keep it chemically sensible: a large enough cell indexes any list of peaks.">Max Volume (Å³)</label>
+                                <input type="number" id="max-volume" class="control-input">
+                            </div>
+                            <div>
+                                <label for="impurity-peaks" class="control-label" title="How many peaks a cell may leave unindexed (0 to 3). Use 0 for a clean, single-phase peak list.">Impurity Peaks</label>
+                                <input type="number" id="impurity-peaks" class="control-input">
+                            </div>
+                        </div>
+                        <div class="parameter-grid" style="margin-top: 1rem; align-items: end;">
+                            <div>
+                                <label for="tth-error" class="control-label" title="Tolerance on a peak position, in degrees 2θ: a calculated line indexes a peak when it lies within this distance of it. About 0.02° for synchrotron data, 0.04–0.05° for a laboratory instrument.">2θ Error (°)</label>
+                                <input type="text" inputmode="decimal" autocomplete="off" spellcheck="false" id="tth-error" class="control-input">
+                            </div>
+                            <label class="checkbox-label" style="padding-bottom: 0.5rem;" title="Fit the zero-point error of the 2θ scale together with the cell.">
+                                <input type="checkbox" id="refine-zero-checkbox" checked>
+                                <span>Refine Zero Error</span>
+                            </label>
+                        </div>
+                    </div>
+                    <div class="control-group" style="width: 100%;">
                         <h3 class="section-title">Crystal systems</h3>
                         <div id="indexing-controls" class="hidden">
-<label class="control-label" style="margin-bottom: 0.5rem;" title="Every checked system is searched on the GPU, one after the other, highest symmetry first: cubic, hexagonal, tetragonal, orthorhombic, monoclinic, triclinic. Rhombohedral (R) lattices are found by the hexagonal search, in hexagonal axes. Without WebGPU, cubic, tetragonal and hexagonal fall back to the CPU.">Systems to search</label>
+<p class="control-label" style="margin-bottom: 0.5rem;" title="Every checked system is searched on the GPU, one after the other, highest symmetry first: cubic, hexagonal, tetragonal, orthorhombic, monoclinic, triclinic. Rhombohedral (R) lattices are found by the hexagonal search, in hexagonal axes. Without WebGPU, cubic, tetragonal and hexagonal fall back to the CPU.">Systems to search</p>
     <!-- Left column: one or two unknowns; right column: three or more.
          Triclinic is off by default (rare, and by far the slowest).
          Rhombohedral lattices are found by the hexagonal search. -->
@@ -357,9 +389,10 @@
         <label class="checkbox-label system-gpu"><input type="checkbox" class="system-checkbox" value="tetragonal" checked> <span>Tetragonal</span></label>
         <label class="checkbox-label system-gpu"><input type="checkbox" class="system-checkbox" value="triclinic"> <span>Triclinic</span></label>
     </div>
+    <p id="gpu-note" class="hint gpu-note" hidden>WebGPU is not available in this browser: orthorhombic, monoclinic and triclinic are disabled, and cubic, tetragonal and hexagonal run on the CPU. See Help for how to enable it.</p>
 
     <div id="gpu-params-container" class="control-group hidden" style="margin-top: 1rem; padding-top: 1rem; border-top: 1px solid var(--light-bg);">
-        <label class="control-label" style="margin-bottom: 1rem;">GPU Search Parameters (all systems):</label>
+        <p class="control-label" style="margin-bottom: 1rem;">GPU Search Parameters (all systems):</p>
         <div class="parameter-grid">
             <div>
                 <!-- Percent of each system's maximum usable basis (hklBasisMax
@@ -367,7 +400,7 @@
                      at 5, cubic uses 5%, hexagonal 10%, orthorhombic 15%,
                      monoclinic 20%, triclinic 30%. -->
                 <label for="gpu-hkl-percent" class="control-label" title="HKL basis searched, in percent of each system's maximum, per unknown cell parameter. The search basis is (number of unknowns) x this value %: at 5, tetragonal/hexagonal 10%, orthorhombic 15%, monoclinic 20%, triclinic 30%. Cubic always searches its whole list (752 hkl), which costs next to nothing. Typical range 2 to 12.">HKL Basis (% / unknown)</label>
-                <input type="number" id="gpu-hkl-percent" class="control-input">
+                <input type="text" inputmode="decimal" autocomplete="off" spellcheck="false" id="gpu-hkl-percent" class="control-input">
             </div>
             <div>
                 <label for="gpu-depth" class="control-label" title="Peaks combined per system. Orthorhombic, monoclinic, triclinic: number of unknowns + Depth (Depth 3: 6, 7, 9). Cubic, hexagonal, tetragonal: 3 x (unknowns + Depth), cheap with 1-2 unknowns (Depth 3: 12 and 15). Capped by the number of peaks available.">Depth (extra peaks)</label>
@@ -376,11 +409,11 @@
         </div>
         <div class="parameter-grid" style="margin-top: 0.75rem;">
             <div>
-                <label for="gpu-fom-threshold" class="control-label">FoM Tolerance</label>
-                <input type="number" id="gpu-fom-threshold" class="control-input">
+                <label for="gpu-fom-threshold" class="control-label" title="How loosely the GPU pre-filter accepts a trial cell: the mean misfit of the scored peaks, in units of the 2θ error. Lower is stricter (fewer candidates to refine); raise it only if a correct cell is being rejected.">FoM Tolerance</label>
+                <input type="text" inputmode="decimal" autocomplete="off" spellcheck="false" id="gpu-fom-threshold" class="control-input">
             </div>
             <div>
-                <label for="gpu-buffer-size" class="control-label">Candidates (kCells)</label>
+                <label for="gpu-buffer-size" class="control-label" title="Size of the candidate buffer of each system, in thousands of cells. When it fills, that system's search stops early and is reported as truncated.">Candidate buffer (×1000)</label>
                 <input type="number" id="gpu-buffer-size" class="control-input">
             </div>
         </div>
@@ -391,7 +424,7 @@
                     </div>
                 </div>
 
-                <div id="solutions-tab-content" class="tab-content-panel">
+                <div id="solutions-tab-content" class="tab-content-panel" role="tabpanel">
                     <div class="control-group full-width">
                         <div class="sol-toolbar">
                             <label for="solutions-sort" class="control-label">Sort by</label>
@@ -417,9 +450,6 @@
 
             <!-- Legacy controls remain available to the header and status bar. -->
             <div hidden>
-                <div id="progress-bar-container" class="hidden">
-                    <div id="progress-bar"></div>
-                </div>
                 <p id="status-text"></p>
                 <div hidden style="display: flex; gap: 0.5rem;">
                     <button id="start-indexing-button" class="btn btn-primary flex-1" disabled>Find Peaks to Start</button>
@@ -450,7 +480,7 @@
                     <ol>
                         <li><b>Data</b>: load a pattern, check the radiation and the 2&theta; range.</li>
                         <li><b>Peaks</b>: adjust the background and peak search until the peak list is clean; Ctrl+click on the plot adds a peak.</li>
-                        <li><b>Indexing</b>: choose the crystal systems and the GPU search parameters, then press <b>Index</b> (Esc or the red button stops the search).</li>
+                        <li><b>Indexing</b>: set the search limits (maximum volume, 2&theta; error), choose the crystal systems and the GPU search parameters, then press <b>Index</b> (Esc or the red button stops the search).</li>
                         <li><b>Solutions</b>: open a solution to see its cell, Niggli cell and space group; the <b>Solution</b> menu refines it, tests its space group, converts it to a sub- or supergroup, explores a space group by hand, or exports a pdCIF.</li>
                     </ol>
                     <p class="hint">Projects (File &rarr; Save project) are JSON files: pattern, peaks, solutions with their space groups, settings, run history and log.</p>
@@ -467,11 +497,11 @@
                         <option value="log">log I</option>
                     </select>
                     <span class="tool-sep" aria-hidden="true"></span>
-                    <label class="chk" title="Rolling-ball background"><input id="show-background" type="checkbox"> Background</label>
-                    <label class="chk" title="The experimental pattern"><input id="show-data" type="checkbox" checked> Data</label>
-                    <label class="chk" title="Experimentally detected peaks (the peak table)"><input id="show-exp" type="checkbox" checked> Exp</label>
-                    <label class="chk" title="Reflections calculated from the open solution"><input id="show-sol" type="checkbox" checked> Sol</label>
-                    <label class="chk" title="Reflections simulated for the space group of the open solution"><input id="show-sim" type="checkbox" checked> Sim</label>
+                    <label class="chk" title="Rolling-ball background"><input id="show-background" type="checkbox"><i class="swatch swatch-line" style="--c: var(--plot-bkg)" aria-hidden="true"></i> Background</label>
+                    <label class="chk" title="The experimental pattern"><input id="show-data" type="checkbox" checked><i class="swatch swatch-line" style="--c: var(--plot-data)" aria-hidden="true"></i> Data</label>
+                    <label class="chk" title="Observed peaks: the peak table"><input id="show-exp" type="checkbox" checked><i class="swatch" style="--c: var(--plot-exp)" aria-hidden="true"></i> Peaks</label>
+                    <label class="chk" title="Reflections calculated from the cell of the open solution"><input id="show-sol" type="checkbox" checked><i class="swatch" style="--c: var(--plot-sol)" aria-hidden="true"></i> Cell</label>
+                    <label class="chk" title="Reflections allowed by the space group chosen for the open solution"><input id="show-sim" type="checkbox" checked><i class="swatch" style="--c: var(--plot-sim)" aria-hidden="true"></i> Space group</label>
                     <span class="tool-sep" aria-hidden="true"></span>
                     <label class="chk" title="Abscissa. The data itself is never re-measured; only the view changes.">X
                         <select id="x-axis-mode" class="axis-select">
@@ -489,14 +519,17 @@
                         </select>
                     </label>
                     <span class="tool-sep" aria-hidden="true"></span>
+                    <label class="chk" title="A plain click or tap on the plot adds a peak, as Ctrl + click does (for touch screens)"><input id="mode-add-peak" type="checkbox"> Add peak</label>
+                    <label class="chk" title="A plain drag moves the view instead of drawing a zoom box, as Alt + drag does"><input id="mode-pan" type="checkbox"> Pan</label>
+                    <button type="button" id="reset-view" title="Show the whole 2θ range again (also: right-click on the plot)">Reset view</button>
                     <button type="button" id="save-png">Save PNG</button>
                     <span class="info-tip">
                         <button type="button" class="info-btn" aria-label="Mouse controls of the plot" aria-describedby="plot-help">i</button>
                         <span class="info-pop" id="plot-help" role="tooltip">
                             <b>Wheel</b><span>zoom; or drag a box to zoom to it</span>
-                            <b>Alt + drag</b><span>pan</span>
-                            <b>Right-click</b><span>reset the view</span>
-                            <b>Ctrl + click</b><span>add a peak at the cursor (Shift bypasses snapping)</span>
+                            <b>Alt + drag</b><span>pan (or tick Pan)</span>
+                            <b>Right-click</b><span>reset the view (or Reset view)</span>
+                            <b>Ctrl + click</b><span>add a peak at the cursor, or tick Add peak (Shift bypasses snapping)</span>
                         </span>
                     </span>
                 </div>
@@ -508,19 +541,19 @@
         </div>
     </div>
 
-    <div id="status-box"></div>
+    <div id="status-box" role="status" aria-live="polite" title="Click to dismiss"></div>
 
 
 <div id="context-menu">
     <div id="ctx-erase">Erase Solution</div>
-    <div id="ctx-mc">Refine MC</div>
-    <div id="ctx-sg">Space Group MC</div>
+    <div id="ctx-mc">Refine</div>
+    <div id="ctx-sg">Test Space Group</div>
     <div id="ctx-pdcif">Export pdCIF</div>
     <div id="ctx-report">Generate Report</div>
 </div>
 <div id="mc-overlay">
   <div id="mc-modal" role="dialog" aria-modal="true" aria-labelledby="mc-title" aria-describedby="mc-sub" tabindex="-1">
-    <h3 id="mc-title">Refine MC</h3>
+    <h3 id="mc-title">Refine (Monte-Carlo)</h3>
     <p id="mc-sub">Monte-Carlo search around the selected cell, constrained to its
        crystal system. Zero is refined as an extra parameter when "Refine Zero" is on.
        The result is added as a new solution only if it improves M20.</p>
@@ -545,8 +578,10 @@
 
 <div id="sg-overlay">
   <div id="sg-modal" role="dialog" aria-modal="true" aria-labelledby="sg-title" aria-describedby="sg-sub" tabindex="-1">
-    <h3 id="sg-title">Space Group MC</h3>
-    <p id="sg-sub">Every space group of this crystal system is tried as a hypothesis: its forbidden
+    <h3 id="sg-title">Test Space Group</h3>
+    <details id="sg-sub">
+      <summary>How this table is built and ranked</summary>
+      <p>Every space group of this crystal system is tried as a hypothesis: its forbidden
        reflections are removed from the calculated line list, the cell is re-refined against what is
        left, and the evidence is recomputed. Rule sets that produce the <i>same</i> calculated pattern
        for this cell, wavelength, range and tolerance cannot be separated by the data, so they share
@@ -563,6 +598,7 @@
        what ranks the hypotheses, so the table is sorted by Score by default. Click any header to sort
        by that column instead, and click it again to reverse. The row leading on Score stays bold
        wherever the sort puts it. Select a row to keep its refined cell.</p>
+    </details>
     <div id="sg-params">
       <label for="sg-iterations">Iterations
         <span class="sg-hint">annealing steps per run</span>
@@ -580,11 +616,11 @@
     <div id="sg-table-wrap">
       <table id="sg-table">
         <thead><tr>
-          <th data-sort="label">Class</th><th data-sort="groups">Space groups</th>
-          <th data-sort="lines">Lines</th><th data-sort="m20">M20</th>
-          <th data-sort="score">Score</th><th data-sort="clean">Clean</th>
-          <th data-sort="viol">Viol</th><th data-sort="unidx">Unidx</th>
-          <th data-sort="zero">Zero</th>
+          <th tabindex="0" role="columnheader" aria-sort="none" data-sort="label">Class</th><th tabindex="0" role="columnheader" aria-sort="none" data-sort="groups">Space groups</th>
+          <th tabindex="0" role="columnheader" aria-sort="none" data-sort="lines">Lines</th><th tabindex="0" role="columnheader" aria-sort="none" data-sort="m20">M20</th>
+          <th tabindex="0" role="columnheader" aria-sort="none" data-sort="score">Score</th><th tabindex="0" role="columnheader" aria-sort="none" data-sort="clean">Clean</th>
+          <th tabindex="0" role="columnheader" aria-sort="none" data-sort="viol">Viol</th><th tabindex="0" role="columnheader" aria-sort="none" data-sort="unidx">Unidx</th>
+          <th tabindex="0" role="columnheader" aria-sort="none" data-sort="zero">Zero</th>
         </tr></thead>
         <tbody id="sg-tbody"></tbody>
       </table>
@@ -598,11 +634,11 @@
   </div>
 </div>
 
-<footer id="workspace-status" role="status" aria-live="polite"><span id="workspace-state">Ready</span><span id="snap-readout" title="Position under the pointer on the plot: 2θ, d and Q (and hkl when snapping to a calculated line)"></span><span id="workspace-solution">No solution selected</span><span id="app-footer">Brutus</span></footer>
+<footer id="workspace-status"><span id="workspace-state">Ready</span><span id="snap-readout" title="Position under the pointer on the plot: 2θ, d and Q (and hkl when snapping to a calculated line)"></span><span id="workspace-solution">No solution selected</span><span id="gpu-chip" hidden title="WebGPU could not be initialised in this browser. Orthorhombic, monoclinic and triclinic need it and are disabled; cubic, tetragonal and hexagonal run on the CPU. See Help, section WebGPU.">CPU only</span><span id="app-footer">Brutus</span></footer>
 <dialog id="sg-browser" aria-labelledby="sg-browser-title">
     <h2 id="sg-browser-title">Explore space group</h2>
     <p>Choose a setting: its allowed reflections are drawn on the plot for the selected cell, and the setting is added to the solution (and to the report) when you press Add to solution. The displayed cell axes are used; no basis conversion is applied.</p>
-    <label>Crystal system <select id="sg-filter-system"><option value="">All systems</option><option>cubic</option><option>hexagonal</option><option>trigonal</option><option>tetragonal</option><option>orthorhombic</option><option>monoclinic</option><option>triclinic</option></select></label>
+    <label>Crystal system <select id="sg-filter-system"><option value="">All systems</option><option>cubic</option><option value="hexagonal+trigonal">hexagonal axes (hexagonal and trigonal)</option><option>hexagonal</option><option>trigonal</option><option>tetragonal</option><option>orthorhombic</option><option>monoclinic</option><option>triclinic</option></select></label>
     <label>Centering <select id="sg-filter-centering"><option value="">All</option><option>P</option><option>A</option><option>B</option><option>C</option><option>I</option><option>F</option><option>R</option></select></label>
     <label>Search <input id="sg-browser-query" type="search" placeholder="Number, symbol, Hall symbol, setting"></label>
     <p id="sg-browser-count" role="status"></p>

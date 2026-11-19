@@ -15,6 +15,40 @@ for (const [id, spec] of Object.entries(BRUTUS_LIMITS.inputs)) {
     el.defaultValue = el.value = String(spec.value);
 }
 
+// Decimal fields are text fields with a decimal keypad (inputmode="decimal").
+// A <input type="number"> follows the LANGUAGE OF THE BROWSER: a French Chrome
+// showed "1,54184" beside results written "1.54184", and an English one threw
+// a typed comma away. Here both separators are accepted everywhere, a comma is
+// turned into a point as it is typed, and the page shows one notation. Up and
+// Down still step the value by the field's step, within its bounds.
+const DECIMAL_FIELD = 'input[inputmode="decimal"]';
+if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+    // Capture phase: every other listener, and every later read, sees points.
+    document.addEventListener('input', (e) => {
+        const el = e.target;
+        if (!el || typeof el.matches !== 'function' || !el.matches(DECIMAL_FIELD) || !String(el.value).includes(',')) return;
+        const caret = el.selectionStart;
+        el.value = el.value.replace(/,/g, '.');
+        try { el.setSelectionRange(caret, caret); } catch (_) {}
+    }, true);
+    document.addEventListener('keydown', (e) => {
+        if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+        const el = e.target;
+        if (!el || typeof el.matches !== 'function' || !el.matches(DECIMAL_FIELD) || el.disabled || el.readOnly) return;
+        const step = parseFloat(el.step), current = Number(String(el.value).trim().replace(',', '.'));
+        if (!(step > 0) || !Number.isFinite(current)) return;
+        e.preventDefault();
+        const places = (text) => { const m = /\.(\d+)/.exec(String(text)); return m ? m[1].length : 0; };
+        const min = parseFloat(el.min), max = parseFloat(el.max);
+        let next = current + (e.key === 'ArrowUp' ? step : -step);
+        if (Number.isFinite(min) && next < min) next = min;
+        if (Number.isFinite(max) && next > max) next = max;
+        el.value = next.toFixed(Math.min(8, Math.max(places(el.step), places(el.value))));
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+}
+
 // Single source of truth for the "Impurity Peaks" value used at RUN TIME.
 // The input has min/max attributes, which are enforced on 'blur' and by
 // readNumberInput. Every place that actually starts a computation reads
@@ -32,16 +66,24 @@ function getImpurityPeaks() {
 // code disagreed with the markup (FoM fell back to 0.8, the field says 1.5).
 function readNumberInput(el, { integer = false, fallback = NaN } = {}) {
     if (!el) return fallback;
-    const parse = value => value == null || String(value).trim() === '' ? NaN : Number(value);
+    // A decimal comma is a decimal point: "1,54184" is what half of Europe types.
+    const parse = value => value == null || String(value).trim() === '' ? NaN : Number(String(value).trim().replace(',', '.'));
     let v = parse(el.value);
-    if (!Number.isFinite(v)) {
+    const typed = Number.isFinite(v);
+    if (!typed) {
+        // Empty or not a number: the LAST VALID value of this field, and only
+        // then the markup default. Falling straight back to the default turned
+        // a cleared Wavelength field into Cu K-alpha under a Mo preset, and
+        // every d-spacing was recomputed with it, without a word.
+        const last = parse(el.dataset && el.dataset.lastValid);
         const d = parse(el.defaultValue);
-        v = Number.isFinite(d) ? d : fallback;
+        v = Number.isFinite(last) ? last : (Number.isFinite(d) ? d : fallback);
     }
     if (integer) v = Math.trunc(v);
     const min = parseFloat(el.min), max = parseFloat(el.max);
     if (Number.isFinite(min) && v < min) v = min;
     if (Number.isFinite(max) && v > max) v = max;
+    if (typed && el.dataset && Number.isFinite(v)) el.dataset.lastValid = String(v);
     return v;
 }
 function getWavelength()     { return readNumberInput(ui.wavelength, { fallback: BRUTUS_LIMITS.inputs.wavelength.value }); }
@@ -71,8 +113,12 @@ const inputsToValidate = [
 inputsToValidate.forEach(({ id, el, integer }) => {
     if (!el) return;
     el.addEventListener('blur', () => {
+        const wasBlank = el.value.trim() === '' || !Number.isFinite(Number(el.value));
         const v = readNumberInput(el, { integer });
         if (Number.isFinite(v) && String(v) !== el.value.trim()) el.value = v;
+        if (wasBlank && Number.isFinite(v) && typeof showStatus === 'function') {
+            showStatus(`That field was empty or not a number: ${v} was kept.`, 'info', 5000);
+        }
         if (id.startsWith('gpu')) updateGpuStatusText();
     });
 });

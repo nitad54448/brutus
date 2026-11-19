@@ -102,6 +102,12 @@ async function checkWebGPUCapabilities() {
 // Mark WebGPU unusable and grey out every system that has no CPU path.
 function disableGpuOnlySystems() {
     webGPUSupportsCompute = false;
+    // Said where it stays said: a chip in the status bar and a line under the
+    // crystal systems. The start-up message alone was replaced by the next one.
+    for (const id of ['gpu-chip', 'gpu-note']) {
+        const el = (typeof document !== 'undefined' && document.getElementById) ? document.getElementById(id) : null;
+        if (el) el.hidden = false;
+    }
     ui.systemCheckboxes.forEach(cb => {
         if (!isGpuOnlySystem(cb.value)) return;
         cb.disabled = true;
@@ -349,7 +355,7 @@ function updateGpuStatusText() {
         const p = planGpuSearch(s, available);
         // The percentage actually used (the minimum basis or the cap can
         // override the requested one), rounded like the input itself.
-        const pct = p.percent >= 10 ? p.percent.toFixed(0) : p.percent.toFixed(1);
+        const pct = String(Number(p.percent.toFixed(1)));   // 10, 9.5, 15.5: one rule, no "10" beside "10.0"
         const row = body.insertRow();
         const label = document.createElement('th');
         label.scope = 'row'; label.textContent = p.cfg.shortLabel; row.appendChild(label);

@@ -46,9 +46,12 @@ function rankSpaceGroups(indexed_hkls, system, allowedCenterings, spaceGroupData
     const detectedList = (Array.isArray(detectedExtinctions) ? detectedExtinctions : [])
         .map(s => { const p = String(s).split(': '); return p.length === 2 ? { zone: p[0].trim(), cond: p[1].trim() } : null; })
         .filter(Boolean);
+    const inZoneRefl = (zone, h, k, l) => getEquivs(h, k, l).some(([eh, ek, el]) => zoneApplies(zone, eh, ek, el));
+    const inZoneLine = (zone, r) => inZoneRefl(zone, r.h, r.k, r.l) ||
+        (Array.isArray(r.coincident) && r.coincident.some(c => inZoneRefl(zone, c.h, c.k, c.l)));
     // Reflections observed in each detected zone = how much data backs the rule.
     detectedList.forEach(dc => {
-        dc.nObs = indexed_hkls.filter(r => getEquivs(r.h, r.k, r.l).some(([eh, ek, el]) => zoneApplies(dc.zone, eh, ek, el))).length;
+        dc.nObs = indexed_hkls.filter(r => inZoneLine(dc.zone, r)).length;
     });
 
     // Does this rule set entail `cond` over `zone`? i.e. is every reflection the
@@ -127,14 +130,23 @@ function rankSpaceGroups(indexed_hkls, system, allowedCenterings, spaceGroupData
 
                 // Harvest positive confirmations across all space group rules
                 Object.entries(rules).forEach(([zone, conditions]) => {
-                    conditions.forEach(cond => {
+                    const effectiveConds = (system === 'cubic' && zone === 'hkl' &&
+                        conditions.includes('h+k=2n') && conditions.includes('h+l=2n'))
+                        ? ['h+k, k+l, h+l=2n']
+                        : conditions;
+                    effectiveConds.forEach(cond => {
                         const w = selectivity(zone, cond);
+                        const reflSatisfies = (h, k, l) => {
+                            const eqs = getEquivs(h, k, l).filter(([eh, ek, el]) => zoneApplies(zone, eh, ek, el));
+                            return eqs.length > 0 && eqs.some(([eh, ek, el]) => satisfiesCondition(eh, ek, el, cond));
+                        };
                         indexed_hkls.forEach(refl => {
                             // General 'hkl' rules apply to all reflections; specific zones apply only to their zone,
-                            // evaluated across the full holohedral orbit because powder peaks hold one canonical HKL.
-                            const eqs = getEquivs(refl.h, refl.k, refl.l).filter(([eh, ek, el]) => zoneApplies(zone, eh, ek, el));
+                            // evaluated across the full holohedral orbit (and any exact coincidence) because powder peaks hold one canonical HKL.
+                            const ok = reflSatisfies(refl.h, refl.k, refl.l) ||
+                                (Array.isArray(refl.coincident) && refl.coincident.some(c => reflSatisfies(c.h, c.k, c.l)));
 
-                            if (eqs.length > 0 && eqs.some(([eh, ek, el]) => satisfiesCondition(eh, ek, el, cond))) {
+                            if (ok) {
                                 // Full point for strong/reliable reflections; 0.25 for Ka2-suspect or weak tails,
                                 // each scaled by how selective the confirmed condition is.
                                 if (!refl.ka2Suspect && !refl.lowIntensity) {

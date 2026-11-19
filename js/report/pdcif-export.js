@@ -38,14 +38,21 @@ const generatePdCIF = (sol) => {
 
     let cif = `data_brutus_solution\n\n`;
     cif += `_audit_creation_method 'Brutus'\n`;
-    cif += `_cell_length_a       ${sol.a.toFixed(5)}\n`;
-    cif += `_cell_length_b       ${(sol.b || sol.a).toFixed(5)}\n`;
-    cif += `_cell_length_c       ${(sol.c || sol.a).toFixed(5)}\n`;
+    // Refined parameters carry their standard deviation in the CIF notation,
+    // 7.49701(28), as the report prints them; a parameter fixed by the symmetry
+    // is written plainly (an axis tied to a carries a's).
+    const sig = (sol.errors && typeof sol.errors === 'object') ? sol.errors : {};
+    const withSu = (value, su, places) => (typeof formatWithError === 'function' && Number.isFinite(su) && su > 0)
+        ? formatWithError(value, su) : value.toFixed(places);
+    const tiedToA = ['cubic', 'tetragonal', 'hexagonal'].includes(sol.system);
+    cif += `_cell_length_a       ${withSu(sol.a, sig.s_a, 5)}\n`;
+    cif += `_cell_length_b       ${withSu(sol.b || sol.a, Number.isFinite(sig.s_b) ? sig.s_b : (tiedToA ? sig.s_a : NaN), 5)}\n`;
+    cif += `_cell_length_c       ${withSu(sol.c || sol.a, Number.isFinite(sig.s_c) ? sig.s_c : (sol.system === 'cubic' ? sig.s_a : NaN), 5)}\n`;
     // Same defaults as everywhere else: a hexagonal cell that carries no
     // gamma is 120, not 90.
-    cif += `_cell_angle_alpha    ${(sol.alpha ?? 90).toFixed(3)}\n`;
-    cif += `_cell_angle_beta     ${(sol.beta ?? 90).toFixed(3)}\n`;
-    cif += `_cell_angle_gamma    ${(sol.gamma ?? (sol.system === 'hexagonal' ? 120 : 90)).toFixed(3)}\n`;
+    cif += `_cell_angle_alpha    ${withSu(sol.alpha ?? 90, sig.s_alpha, 3)}\n`;
+    cif += `_cell_angle_beta     ${withSu(sol.beta ?? 90, sig.s_beta, 3)}\n`;
+    cif += `_cell_angle_gamma    ${withSu(sol.gamma ?? (sol.system === 'hexagonal' ? 120 : 90), sig.s_gamma, 3)}\n`;
     cif += `_cell_volume         ${sol.volume.toFixed(3)}\n\n`;
     
     // --- Space group -------------------------------------------------
@@ -106,7 +113,7 @@ const generatePdCIF = (sol) => {
             }
         }
         if (sol.sgClass) {
-            notes.push(`Space Group MC: extinction class ${toAsciiSg(sol.sgClass)}` +
+            notes.push(`Test Space Group: extinction class ${toAsciiSg(sol.sgClass)}` +
                        (sol.sgMembers && sol.sgMembers.length > 1
                            ? `, ${sol.sgMembers.length} groups share these absences: ` +
                              sol.sgMembers.map(toAsciiSg).join(', ')
@@ -187,7 +194,7 @@ const generatePdCIF = (sol) => {
     // somewhere else.
     if (!mcRan) {
         showStatus("pdCIF exported with no space group: none was determined for this cell. " +
-                   "Run Space Group MC first if you need one. The cell is complete — if the " +
+                   "Run Solution > Test Space Group first if you need one. The cell is complete — if the " +
                    "receiving program requires a space group, start from P 1.", 'info', 9000);
     } else if (!sgName) {
         showStatus(`pdCIF exported with no space group: only the extinction class ` +
@@ -195,7 +202,7 @@ const generatePdCIF = (sol) => {
                    `The cell is complete; the candidate groups are listed in a comment.`,
                    'info', 9000);
     } else if (typeof sol.sgMargin === 'number' && sol.sgMargin < decisiveNats) {
-        showStatus(`pdCIF exported with space group ${sgName}, but the Space Group MC was ` +
+        showStatus(`pdCIF exported with space group ${sgName}, but Test Space Group was ` +
                    `NOT decisive (${sgMarginSummary(sol.sgMargin).text}). The file ` +
                    `records that; treat the symbol as one of several.`, 'info', 9000);
     }

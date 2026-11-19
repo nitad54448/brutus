@@ -80,7 +80,9 @@ const ui = {
 };
 const statusTextElement = document.getElementById('status-text');
 let statusTimeout;
-const showStatus = (message, type = 'info', duration = 4000) => {
+// `action` ({ label, run }) adds one button to the message: "Undo" after an
+// erase. The message text itself stays plain text.
+const showStatus = (message, type = 'info', duration = 4000, action = null) => {
     if (typeof appendWorkspaceLog === 'function') appendWorkspaceLog(message, type);
     if (typeof setWorkspaceState === 'function') setWorkspaceState(message);
     if (!ui.statusBar) {
@@ -90,12 +92,65 @@ const showStatus = (message, type = 'info', duration = 4000) => {
     if (statusTimeout) clearTimeout(statusTimeout);
     ui.statusBar.textContent = message;
     ui.statusBar.className = `show ${type}`;
+    if (action && typeof action.run === 'function' && typeof document !== 'undefined' && typeof document.createElement === 'function' &&
+        typeof ui.statusBar.appendChild === 'function') {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'status-action';
+        button.textContent = action.label || 'Undo';
+        button.addEventListener('click', (e) => {
+            e.stopPropagation();
+            if (statusTimeout) { clearTimeout(statusTimeout); statusTimeout = null; }
+            ui.statusBar.classList.remove('show');
+            action.run();
+        });
+        ui.statusBar.appendChild(button);
+    }
+    // Below the plot's tool strip, at the top right of the plot: the corner a
+    // powder pattern leaves empty. It used to sit over the tick marks at the
+    // foot of the plot; fixed under the header it would cover the tool strip.
+    if (typeof document !== 'undefined' && document.getElementById && ui.statusBar.style) {
+        const strip = document.getElementById('chart-toolbar');
+        const box = strip && typeof strip.getClientRects === 'function' && strip.getClientRects().length ? strip.getBoundingClientRect() : null;
+        // Only while the strip is in the upper half of the window: in the
+        // stacked (phone) layout it is far below, and the message would be too.
+        const viewport = typeof window !== 'undefined' && window.innerHeight ? window.innerHeight : 0;
+        const usable = box && box.bottom > 0 && (!viewport || box.bottom < viewport * 0.5);
+        ui.statusBar.style.top = `${Math.round(usable ? box.bottom + 8 : 52)}px`;
+    }
+    // An error stays until it is dismissed (a click) or replaced by the next
+    // message. The reasons a run found nothing used to vanish after 20 s,
+    // usually before they had been read; they are also kept in the Log.
+    if (type === 'error') { statusTimeout = null; return; }
     statusTimeout = setTimeout(() => {
         if (ui.statusBar) {
             ui.statusBar.classList.remove('show');
         }
     }, duration);
 };
+if (ui.statusBar && typeof ui.statusBar.addEventListener === 'function') {
+    ui.statusBar.addEventListener('click', () => {
+        if (statusTimeout) { clearTimeout(statusTimeout); statusTimeout = null; }
+        ui.statusBar.classList.remove('show');
+    });
+}
+// What the page shows by colour or by class alone, said in words as well: the
+// selected step of the left panel, and the state of the Solutions lamp. Both
+// are changed from several places (a run switches to Solutions by itself), so
+// they are kept in step by observation rather than at each call site.
+if (typeof MutationObserver === 'function') {
+    const syncTabAria = () => ui.tabButtons.forEach(btn => btn.setAttribute('aria-selected', String(btn.classList.contains('active'))));
+    const tabObserver = new MutationObserver(syncTabAria);
+    ui.tabButtons.forEach(btn => tabObserver.observe(btn, { attributes: true, attributeFilter: ['class'] }));
+    if (ui.solutionsLed) {
+        const LED_TEXT = { green: 'Solutions found', red: 'No solution found', gray: 'No solutions yet' };
+        const syncLed = () => {
+            const state = Object.keys(LED_TEXT).find(k => ui.solutionsLed.classList.contains(k)) || 'gray';
+            if (ui.solutionsLed.getAttribute('aria-label') !== LED_TEXT[state]) ui.solutionsLed.setAttribute('aria-label', LED_TEXT[state]);
+        };
+        new MutationObserver(syncLed).observe(ui.solutionsLed, { attributes: true, attributeFilter: ['class'] });
+    }
+}
 // tabs
 ui.tabButtonsContainer.addEventListener('click', (e) => {
     const clickedTab = e.target.closest('.tab-btn');

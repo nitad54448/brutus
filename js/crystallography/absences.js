@@ -78,14 +78,25 @@ function analyzeSystematicAbsences(solution, obs_peaks, spaceGroupData, waveleng
         const corrected_tth = peak.tth - zero_correction;
         const bestMatch = all_calc_hkls.reduce((best, hkl) => { const diff = Math.abs(hkl.tth - corrected_tth); return diff < best.minDiff ? { hkl, minDiff: diff } : best; }, { hkl: null, minDiff: Infinity });
         if (bestMatch.hkl && bestMatch.minDiff < indexWindow) {
+            // Alternatives are collected around the OBSERVED (zero-corrected)
+            // position, with the radius hasCompetingAllowedAlt() tests against:
+            // the stated tolerance, or AMBIGUITY_MARGIN times the assigned
+            // misfit. Collected around the assigned LINE (within 1.5 tol), an
+            // allowed line on the far side of the peak -- up to 2 tol from the
+            // assigned one, yet inside the tolerance of the peak -- was never
+            // examined, and the true group took a hard violation.
+            const altRadius = Math.max(tthError, AMBIGUITY_MARGIN * bestMatch.minDiff);
             const altHkls = all_calc_hkls
-                .filter(hkl => Math.abs(hkl.tth - bestMatch.hkl.tth) < overlapWindow)
+                .filter(hkl => Math.abs(hkl.tth - corrected_tth) <= altRadius)
                 .map(hkl => ({ h: hkl.h, k: hkl.k, l: hkl.l, tth: hkl.tth, coincident: hkl.coincident || [] }));
             const peakHeight = (typeof peak.height === 'number' && isFinite(peak.height)) ? peak.height : null;
             const isLowIntensity = (peakHeight !== null) && (peakHeight < lowIntensityThresholdAt(peak.tth));
             indexed_hkls.push({
                 h: bestMatch.hkl.h, k: bestMatch.hkl.k, l: bestMatch.hkl.l,
                 tth: peak.tth, calc_tth: bestMatch.hkl.tth,
+                // The observed position in the frame of the calculated lines
+                // (calc_tth and altHkls[].tth are zero-corrected; tth is raw).
+                tth_corr: corrected_tth,
                 tth_obs: peak.tthObs ?? peak.tth,
                 coincident: bestMatch.hkl.coincident || [],
                 ka2Suspect: !!peak.ka2Suspect,
@@ -120,13 +131,23 @@ function analyzeSystematicAbsences(solution, obs_peaks, spaceGroupData, waveleng
     });
 
     const hkls_for_analysis = unique_indexed_hkls;
-    if (hkls_for_analysis.length < 5) { fallbackResult.centering = 'Unknown (too few unambiguous peaks in range)'; return fallbackResult; }
+    if (hkls_for_analysis.length < 5) {
+        fallbackResult.centering = 'Unknown (too few indexed peaks in range)';
+        // The calculated lines exist whatever the verdict: an empty list here
+        // is truthy for the report, which then printed "Could not generate
+        // theoretical reflections" instead of the hkl table.
+        fallbackResult.hklList = latticeLineFilter(solution) ? generateHKL_for_analysis(solution, wavelength, tthMax) : all_calc_hkls;
+        return fallbackResult;
+    }
     const unambiguousSet = new Set(unambiguous_hkls.map(r => `${r.h},${r.k},${r.l}`));
     const ambiguousHkls = new Set(unique_indexed_hkls.filter(r => !unambiguousSet.has(`${r.h},${r.k},${r.l}`)).map(r => `${r.h},${r.k},${r.l}`));
 
     const anyKa2Suspects = hkls_for_analysis.some(r => r.ka2Suspect);
 
-    const centeringResult = determineCentering(hkls_for_analysis, solution.system);
+    // The declared number of impurity lines is what a centering may carry as
+    // hard violations (see toleratedHardViolations in centering.js).
+    const impurityAllowance = Number.isFinite(Number(impurity_peaks)) ? Math.max(0, Math.floor(Number(impurity_peaks))) : 0;
+    const centeringResult = determineCentering(hkls_for_analysis, solution.system, impurityAllowance);
     const obsTthCorrected = obs_peaks
         .filter(p => p && !p.ka2Suspect && Number.isFinite(p.tth))
         .map(p => p.tth - zero_correction);
@@ -144,6 +165,7 @@ function analyzeSystematicAbsences(solution, obs_peaks, spaceGroupData, waveleng
             obsTth: obsTthCorrected,
             indexWindow,
             overlapWindow,
+            impurityAllowance,
             tthMin: measuredLo,
             tthMax: measuredHi
         }

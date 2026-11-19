@@ -45,6 +45,9 @@
       var piv = rows.filter(function (r) { return r[col] !== 0; })[0];
       basis.push(piv); rows = rows.filter(function (r) { return r !== piv; });
     }
+    if (det3(columns(basis)) < 0) {
+      basis[2] = [-basis[2][0], -basis[2][1], -basis[2][2]];
+    }
     return basis;
   }
   function columns(rows) { var B = new Array(9); for (var j = 0; j < 3; j++) for (var i = 0; i < 3; i++) B[i * 3 + j] = rows[j][i] / D; return B; }

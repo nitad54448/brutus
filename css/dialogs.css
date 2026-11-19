@@ -69,7 +69,7 @@
     box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.4);
 }
 #mc-params input.invalid { border-color: var(--error-red); background: rgba(220,38,38,0.12); }
-#mc-msg { min-height: 18px; margin-top: 12px; font-size: 0.8rem; color: #f87171; }
+#mc-msg { min-height: 18px; margin-top: 12px; font-size: 0.8rem; color: var(--error-ink); }
 #mc-msg.info { color: var(--text-dark); }
 #mc-buttons { display: flex; gap: 10px; justify-content: flex-end; margin-top: 12px; }
 
@@ -169,7 +169,7 @@
     overflow: visible;
     overflow-wrap: anywhere;
 }
-#sg-overlay #sg-msg.error { color: #f87171; }
+#sg-overlay #sg-msg.error { color: var(--error-ink); }
 #sg-overlay #sg-buttons { flex: 0 0 auto; display: flex; gap: 10px; justify-content: flex-end; margin-top: 12px; }
 
 /* ---- Save-as, Unload, and Notice dialogs ---- */
@@ -208,7 +208,7 @@
 }
 #unload-losses { margin: 0 0 4px 0; padding-left: 18px; font-size: 0.8rem; color: var(--text-medium); }
 #unload-losses li { margin: 2px 0; }
-#load-file-button.error { border-color: #e24b4a; color: #f09595; }
+#load-file-button.error { border-color: var(--error-ink); color: var(--error-ink); }
 
 /* ---- Native <dialog> modals (Explore Space Group & Convert) ---- */
 dialog { background: var(--panel); color: var(--text-light); border: 1px solid var(--border-color); border-radius: 8px; padding: 20px; }
@@ -242,4 +242,21 @@ dialog button:disabled { opacity: .5; cursor: default; }
 
 @media (max-width: 760px) {
     .sg-browser-columns { grid-template-columns: 1fr; height: 48vh; grid-template-rows: 1fr 1fr; }
+}
+
+/* ---- Fields in dialogs: a border that can be seen ---- */
+#mc-params input, #sg-params input, #save-menu-modal .save-field select,
+#sg-browser input, #sg-browser select, #convert-dialog select, #convert-dialog input { border-color: var(--input-border); }
+
+/* ---- Test Space Group: explanation on demand, keyboard, small screens ---- */
+#sg-overlay #sg-sub > summary { cursor: pointer; color: var(--primary-accent); font-weight: 500; }
+#sg-overlay #sg-sub[open] { max-height: 32vh; overflow: auto; padding-right: 6px; }
+#sg-overlay #sg-sub p { margin: 6px 0 0; }
+#sg-table th[data-sort]:focus-visible, #sg-table tbody tr:focus-visible { outline: 2px solid var(--primary-accent); outline-offset: -2px; }
+.sg-chip:focus-visible { outline: 2px solid var(--primary-accent); outline-offset: 1px; }
+@media (max-width: 760px) {
+    /* The window had a fixed height and clipped its own table and buttons. */
+    #sg-overlay #sg-modal { overflow: auto; resize: none; width: 96vw; height: auto; max-height: 94vh; min-width: 0; padding: 14px; }
+    #sg-overlay #sg-table-wrap { overflow: auto; min-height: 180px; flex: 0 0 auto; max-height: 50vh; }
+    #sg-overlay #sg-buttons { position: sticky; bottom: -14px; background: var(--medium-bg); padding: 8px 0; flex-wrap: wrap; }
 }

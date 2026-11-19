@@ -265,7 +265,10 @@ function generateHKL_for_analysis(params, lambda, maxTth, mode = 'full') {
         return new Float64Array(uniqueQ);
     }
 
-    const uniqueReflections = []; const tolerance = 1e-4;
+    // The same merge tolerance as the q-only path above: two constants would
+    // let the two line lists, and with them M(20) from Refine and from the
+    // search, drift apart the day one of them is changed.
+    const uniqueReflections = []; const tolerance = BRUTUS_LIMITS.hkl.lineMergeToleranceDeg;
 
     if (reflections.length > 0) {
         reflections.sort((a, b) => a.tth - b.tth);
@@ -304,28 +307,6 @@ const generateQArray_for_worker = (cell, q_max, lambda) => {
     const sineThetaSq = Math.min(1.0, Math.max(0.0, q_max * lambda * lambda / 4.0));
     const maxTth = Math.asin(Math.sqrt(sineThetaSq)) * 360.0 / Math.PI;
     return generateHKL_for_analysis(cell, lambda, maxTth, 'q_only');
-};
-const getQcalc = (hkl, cell) => {
-    const [h, k, l] = hkl;
-    const { a, b, c, beta, system, alpha, gamma } = cell;
-    switch (system) {
-        case 'cubic': return (h*h + k*k + l*l) / (a*a);
-        case 'tetragonal': return (h*h + k*k) / (a*a) + (l*l) / (c*c);
-        case 'hexagonal': return (4/3) * (h*h + h*k + k*k) / (a*a) + (l*l) / (c*c);
-        case 'orthorhombic': return h*h/(a*a) + k*k/(b*b) + l*l/(c*c);
-        case 'monoclinic':
-            const sinBeta = Math.sin(beta * RAD), cosBeta = Math.cos(beta * RAD);
-            if (Math.abs(sinBeta) < 1e-9) return 0;
-            return (1/(sinBeta*sinBeta)) * (h*h/(a*a) + l*l/(c*c) - 2*h*l*cosBeta/(a*c)) + k*k/(b*b);
-        case 'triclinic':
-            const ca = Math.cos(alpha * RAD), cb = Math.cos(beta * RAD), cg = Math.cos(gamma * RAD);
-            const V_sq = a*a*b*b*c*c * (1 - ca*ca - cb*cb - cg*cg + 2*ca*cb*cg);
-            if (V_sq < 1e-6) return 0;
-            const Gs_11 = (b*b*c*c * (1 - ca*ca)) / V_sq, Gs_22 = (a*a*c*c * (1 - cb*cb)) / V_sq, Gs_33 = (a*a*b*b * (1 - cg*cg)) / V_sq;
-            const Gs_23 = 2 * b*c*a*a * (cb*cg - ca) / V_sq, Gs_13 = 2 * a*c*b*b * (ca*cg - cb) / V_sq, Gs_12 = 2 * a*b*c*c * (ca*cb - cg) / V_sq;
-            return h*h*Gs_11 + k*k*Gs_22 + l*l*Gs_33 + k*l*Gs_23 + h*l*Gs_13 + h*k*Gs_12;
-    }
-    return 0;
 };
 const getLSDesignRow = (hkl, system) => {
     const [h, k, l] = hkl;

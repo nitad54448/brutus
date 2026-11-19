@@ -37,6 +37,15 @@ async function loadSpaceGroupData() {
             throw new Error("no operator/zone tables -- this looks like the old " +
                             "v4 file. Rebuild with build_sg_db.py.");
         }
+        if (data.format && !/^brutus-sg\/1\b/.test(String(data.format))) {
+            throw new Error(`unknown database format "${data.format}" (this build reads brutus-sg/1)`);
+        }
+        // Every setting must carry what the lists and the analysis dereference.
+        for (const group of Object.values(data.space_groups)) for (const setting of (group.settings || [])) {
+            for (const field of ['setting_id', 'symbol', 'description', 'ops']) {
+                if (setting[field] == null) throw new Error(`a setting of group ${group.number} has no "${field}"`);
+            }
+        }
         spaceGroupData = data;
         populateManualSG();
         rebuildManualSG();
@@ -46,6 +55,9 @@ async function loadSpaceGroupData() {
                     `${data.rotations.length} distinct rotations, ` +
                     `${Object.keys(data.zone_defs).length} zone labels.`);
     } catch (error) {
+        // "Disabled" has to be true: a database that failed half-way through
+        // loading stayed assigned, and the analysis went on using it.
+        spaceGroupData = null;
         console.error("Could not load sg_ops.json:", error);
         showStatus("Warning: could not load sg_ops.json (" + error.message +
                    "). Space group analysis will be disabled. Build it with " +

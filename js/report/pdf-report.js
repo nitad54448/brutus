@@ -56,11 +56,30 @@ document.body.style.cursor = 'wait';
 
 try {
     const { jsPDF } = window.jspdf;
+    // The standard PDF fonts are WinAnsi (cp1252). ONE character outside it
+    // switches jsPDF to a two-byte encoding for the whole string, which the
+    // viewer then shows letter-spaced with the character lost: "Class: P2₁/c"
+    // printed as "C l a s s :  P 2 • / c", a Greek or Cyrillic file name as
+    // noise. Every string written to the report goes through this first.
+    const PDF_TEXT_MAP = { 'α': 'alpha', 'β': 'beta', 'γ': 'gamma', 'θ': 'theta', 'λ': 'lambda', 'σ': 'sigma', 'Δ': 'Delta',
+        '≡': '=', '−': '-', '≤': '<=', '≥': '>=', '→': '->', '⁻': '-', '√': 'sqrt', '≈': '~', '∞': 'inf' };
+    const pdfText = (value) => String(value ?? '')
+        .replace(/[\u2080-\u2089]/g, d => String(d.charCodeAt(0) - 0x2080))          // subscript digits
+        .replace(/[\u2070\u2074-\u2079]/g, d => String(d.charCodeAt(0) === 0x2070 ? 0 : d.charCodeAt(0) - 0x2070))
+        .replace(/[^\x09\x0a\x0d\x20-\x7e\u00a0-\u00ff\u2013\u2014\u2018\u2019\u201c\u201d\u2022\u2026]/g,
+                 ch => Object.hasOwn(PDF_TEXT_MAP, ch) ? PDF_TEXT_MAP[ch] : '?');
+    const pdfSafe = (value) => Array.isArray(value) ? value.map(pdfSafe) : (typeof value === 'string' ? pdfText(value) : value);
     const doc = new jsPDF({
         orientation: 'p',
         unit: 'mm',
         format: 'a4'
     });
+    // One choke point for everything the report writes or measures.
+    {
+        const rawText = doc.text.bind(doc), rawSplit = doc.splitTextToSize.bind(doc);
+        doc.text = (text, ...rest) => { rawText(pdfSafe(text), ...rest); return doc; };
+        doc.splitTextToSize = (text, ...rest) => rawSplit(pdfSafe(text), ...rest);
+    }
 
     const margin = 15;
     let yPos = 20;
@@ -212,23 +231,70 @@ try {
     doc.setFont(FONT.LABEL, 'bold').setFontSize(SIZE.H1).text('Indexing Parameters', margin, yPos);
     yPos += 8;
 
+    // The parameters of the LAST RUN (lastRunParameters, set when its search
+    // started), not the controls as they stand now: a field changed after the
+    // run used to change what the report said the run had used. With no run
+    // on record (a project saved before this was kept, or solutions that were
+    // never searched for in this session) the current settings are printed,
+    // and said to be.
     const presetText = ui.wavelengthPreset.options[ui.wavelengthPreset.selectedIndex].text;
+    const currentParameters = {
+        radiation: presetText,
+        wavelength: getWavelength(),
+        maxVolume: getMaxVolume(),
+        tthError: getTthError(),
+        impurityPeaks: getImpurityPeaks(),
+        refineZero: !!ui.refineZeroCheckbox.checked,
+        ka2Stripped: getActiveKa2Preset() ? !!ui.stripKa2Checkbox.checked : null,
+        minPeak: ui.peakThresholdValue.textContent,
+        prominence: ui.peakProminenceValue ? ui.peakProminenceValue.textContent : '0',
+        tthMin: tthMinVal,
+        tthMax: tthMaxVal
+    };
+    const runParameters = (typeof lastRunParameters !== 'undefined' && lastRunParameters) ? lastRunParameters : null;
+    const rp = runParameters || currentParameters;
+    const fin = (v, digits) => Number.isFinite(v) ? (digits === undefined ? String(v) : v.toFixed(digits)) : '-';
+    doc.setFont(FONT.LABEL, 'italic').setFontSize(SIZE.SMALL);
+    if (runParameters) {
+        const when = runParameters.started ? new Date(runParameters.started) : null;
+        const stamp = when && !Number.isNaN(when.getTime())
+            ? `${when.getFullYear()}-${String(when.getMonth() + 1).padStart(2, '0')}-${String(when.getDate()).padStart(2, '0')} ` +
+              `${String(when.getHours()).padStart(2, '0')}:${String(when.getMinutes()).padStart(2, '0')}` : '';
+        doc.text(`As used by the last indexing run${stamp ? ' (started ' + stamp + ')' : ''}` +
+                 (Number.isFinite(runParameters.peaksUsed) ? `, on ${runParameters.peaksUsed} peaks.` : '.'), margin, yPos);
+    } else {
+        doc.text('No indexing run is on record for these solutions: the current settings are shown.', margin, yPos);
+    }
+    yPos += 2;
     const paramData = [
-        { label: 'Radiation:', value: presetText },
-        { label: 'Max Volume (A^3):', value: String(getMaxVolume()) },
-        { label: 'Wavelength (A):', value: getWavelength().toFixed(5) },
-        { label: 'Tolerance (2theta):', value: String(getTthError()) },
-        { label: 'Ka2 Identified:',
-          value: getActiveKa2Preset()
-                     ? (ui.stripKa2Checkbox.checked ? 'True' : 'False')
-                     : 'N/A' },
-        { label: 'Impurity Peaks:', value: ui.impurityPeaksInput.value },
-        { label: 'Min Peak (%):', value: ui.peakThresholdValue.textContent },
-        { label: 'Prominence (%):', value: ui.peakProminenceValue ? ui.peakProminenceValue.textContent : '0' },
-        { label: 'Refine Zero:', value: ui.refineZeroCheckbox.checked ? 'True' : 'False' },
-        { label: '2theta Min (deg):', value: tthMinVal.toFixed(2) },
-        { label: '2theta Max (deg):', value: tthMaxVal.toFixed(2) },
+        { label: 'Radiation:', value: rp.radiation || '' },
+        { label: 'Max Volume (A^3):', value: fin(rp.maxVolume) },
+        { label: 'Wavelength (A):', value: fin(rp.wavelength, 5) },
+        { label: 'Tolerance (2theta):', value: fin(rp.tthError) },
+        { label: 'Ka2 Stripped:', value: rp.ka2Stripped == null ? 'N/A' : (rp.ka2Stripped ? 'True' : 'False') },
+        { label: 'Impurity Peaks:', value: fin(rp.impurityPeaks) },
+        { label: 'Min Peak (%):', value: rp.minPeak || '-' },
+        { label: 'Prominence (%):', value: rp.prominence || '-' },
+        { label: 'Refine Zero:', value: rp.refineZero ? 'True' : 'False' },
+        { label: '2theta Min (deg):', value: fin(rp.tthMin, 2) },
+        { label: '2theta Max (deg):', value: fin(rp.tthMax, 2) },
     ];
+    // What has been changed since that run. The peak table and the line lists
+    // further down are computed from the peak list and the settings as they
+    // are NOW, so a difference here is something the reader has to know.
+    const changedSinceRun = [];
+    if (runParameters) {
+        const differs = (a, b, tol) => Number.isFinite(a) && Number.isFinite(b) ? Math.abs(a - b) > tol : a !== b;
+        if (differs(runParameters.wavelength, currentParameters.wavelength, 1e-6)) changedSinceRun.push(`wavelength (now ${currentParameters.wavelength.toFixed(5)} A)`);
+        if (differs(runParameters.tthError, currentParameters.tthError, 1e-9)) changedSinceRun.push(`2theta tolerance (now ${currentParameters.tthError})`);
+        if (differs(runParameters.tthMin, currentParameters.tthMin, 5e-3) || differs(runParameters.tthMax, currentParameters.tthMax, 5e-3)) {
+            changedSinceRun.push(`2theta range (now ${currentParameters.tthMin.toFixed(2)}-${currentParameters.tthMax.toFixed(2)})`);
+        }
+        if (differs(runParameters.impurityPeaks, currentParameters.impurityPeaks, 0)) changedSinceRun.push(`impurity peaks (now ${currentParameters.impurityPeaks})`);
+        if (differs(runParameters.maxVolume, currentParameters.maxVolume, 1e-9)) changedSinceRun.push(`max volume (now ${currentParameters.maxVolume})`);
+        if (runParameters.refineZero !== currentParameters.refineZero) changedSinceRun.push(`refine zero (now ${currentParameters.refineZero ? 'on' : 'off'})`);
+        if (Number.isFinite(runParameters.peaksPicked) && runParameters.peaksPicked !== pickedPeaks.length) changedSinceRun.push(`peak list (${runParameters.peaksPicked} peaks then, ${pickedPeaks.length} now)`);
+    }
     // The GPU search settings the last run used (captured when it started),
     // on rows of their own. They used to be printed only in the summary line.
     if (lastGpuRunSettings) {
@@ -253,6 +319,15 @@ try {
         doc.setFont(FONT.DATA, 'normal').setFontSize(SIZE.BODY).text(String(item.value), x + labelWidth, yPos);
     });
     yPos += 7;
+    if (changedSinceRun.length) {
+        doc.setFont(FONT.LABEL, 'italic').setFontSize(SIZE.SMALL);
+        doc.splitTextToSize('Changed since that run: ' + changedSinceRun.join('; ') +
+            '. The peak table and the calculated lines below use the current values.', pdfWidth - 2 * margin).forEach(line => {
+            doc.text(line, margin, yPos);
+            yPos += 3.5;
+        });
+        yPos += 2;
+    }
     // (No "Systems Searched" line: the per-system table below lists them.)
 
     doc.setDrawColor(200); doc.line(margin, yPos, pdfWidth - margin, yPos); yPos += 8;
@@ -320,7 +395,7 @@ try {
             doc.text(mark.trim(), margin + 75, yPos);
         } else doc.text(text + mark, margin + 75, yPos);
     };
-    solutionsToReport.slice(0, 30).forEach(sol => {
+    solutionsToReport.forEach(sol => {
         if (yPos > 280) { doc.addPage(); yPos = 20; }
         let paramStr = '';
         const p = sol.errors || {};
@@ -409,7 +484,7 @@ try {
             if (chosenGroups.length) { yPos += 2; return; }
             wrap('No space-group determination was performed for this cell. The list below states ' +
                  'which settings the observed absences are compatible with; it does not choose ' +
-                 'between them. Run "Space Group MC" on this solution to compare the extinction ' +
+                 'between them. Run Solution > Test Space Group on this solution to compare the extinction ' +
                  'classes as hypotheses, then add the result as a solution to have it appear here.',
                  margin + 5, SIZE.BODY, 'italic');
             yPos += 3;
@@ -754,7 +829,8 @@ try {
              let extinctionText = "";
 
              if (extinctionList.length > 0 && extinctionList[0] !== "None detected") {
-                  extinctionText = extinctionList.join(', '); 
+                  // '; ' because a rule can itself contain ', ' (cubic F: "h+k, k+l, h+l=2n").
+                  extinctionText = extinctionList.join('; ');
              } else {
                   extinctionText = "None clearly detected";
                   doc.setFont(FONT.DATA, 'italic'); 
@@ -798,7 +874,7 @@ try {
                      'Not a ranking. Settings are grouped by how many observed reflections contradict them ' +
                      'and listed by space-group number within each group. Ordering candidates by agreement ' +
                      'counts is unreliable, because a less-constrained setting can never score worse than a ' +
-                     'more-constrained one it contains; use the Space Group MC to compare hypotheses.',
+                     'more-constrained one it contains; use Solution > Test Space Group to compare hypotheses.',
                      pdfWidth - 2 * margin - 5);
                  listNote.forEach(l => {
                      if (yPos > 280) { doc.addPage(); yPos = 20; }
@@ -918,7 +994,7 @@ try {
                        doc.setFont(FONT.DATA, 'italic').setFontSize(SIZE.SMALL); 
                        let detailsYOffset = 0; 
 
-                       for (const type of ['I', 'F', 'A', 'B', 'C']) {
+                       for (const type of ['I', 'F', 'A', 'B', 'C', 'R']) {   // R details were stored and never printed
                            const count = sol.analysis.centeringViolations[type];
                            const details = sol.analysis.centeringViolationDetails[type];
 

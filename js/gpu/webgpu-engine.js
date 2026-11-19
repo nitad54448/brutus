@@ -571,19 +571,23 @@ class WebGPUEngine {
                                          devLimits.maxBufferSize || Infinity);
         if (resultsBytes > maxBindingBytes) {
             throw new Error(
-                `${cfg.systemName}: a ${maxSolutions.toLocaleString()}-cell candidate buffer needs ` +
+                `${cfg.systemName}: a ${maxSolutions.toLocaleString('en-US')}-cell candidate buffer needs ` +
                 `${(resultsBytes / 1048576).toFixed(1)} MB, over this device's ` +
                 `${(maxBindingBytes / 1048576).toFixed(0)} MB storage-binding limit. Lower "Candidates".`);
         }
 
         const numPeakCombos = peakCombos.length / cfg.peakComboStride;
         const maxHklPerDispatch = Math.floor(cfg.maxThreadsPerDispatch / Math.max(1, numPeakCombos));
-        let safeWorkgroupsY = Math.ceil(maxHklPerDispatch / cfg.workgroupY);
+        // floor, not ceil: rounding UP put up to (workgroupY - 1) x numPeakCombos
+        // threads over the budget the watchdog guard was tuned for (1.6x at
+        // triclinic Depth 9). The floor of one workgroup below is the only
+        // overshoot left. estimateGpuChunks (gpu-limits.js) mirrors this line.
+        let safeWorkgroupsY = Math.floor(maxHklPerDispatch / cfg.workgroupY);
         safeWorkgroupsY = Math.max(1, Math.min(safeWorkgroupsY, BRUTUS_LIMITS.gpu.workgroupsYCap));
         const hklsPerChunk = safeWorkgroupsY * cfg.workgroupY;
         // Clamp X against the device's per-dimension dispatch limit. Y is
         // already clamped to 16383 above; X never was, and it grows as
-        // C(n_peaks, K): triclinic at 30 peaks is C(30,6)/4 = 148,443, well past
+        // C(n_peaks, K): triclinic at 30 peaks is C(30,6)/8 = 74,222, well past
         // the 65,535 WebGPU default. That is a hard dispatchWorkgroups validation
         // error, not a slow run. The UI clamps "Peaks to Combine", but only this
         // code can see the device limit, so it is enforced here as well.
@@ -594,9 +598,9 @@ class WebGPUEngine {
         const workgroupsX = Math.ceil(numPeakCombos / cfg.workgroupX);
         if (workgroupsX > maxWgPerDim) {
             throw new Error(
-                `${cfg.systemName}: ${numPeakCombos.toLocaleString()} peak combinations need ` +
-                `${workgroupsX.toLocaleString()} workgroups in X, over this device's limit of ` +
-                `${maxWgPerDim.toLocaleString()}. Lower "Peaks to Combine".`);
+                `${cfg.systemName}: ${numPeakCombos.toLocaleString('en-US')} peak combinations need ` +
+                `${workgroupsX.toLocaleString('en-US')} workgroups in X, over this device's limit of ` +
+                `${maxWgPerDim.toLocaleString('en-US')}. Lower "Peaks to Combine".`);
         }
         const totalChunks = Math.ceil(totalHklCombos / hklsPerChunk);
 
@@ -617,7 +621,7 @@ class WebGPUEngine {
         }
         if (totalChunks > BRUTUS_LIMITS.gpu.chunkLog) {
             console.warn(
-                `[WebGPUEngine] ${cfg.systemName}: ${totalChunks.toLocaleString()} dispatches ` +
+                `[WebGPUEngine] ${cfg.systemName}: ${totalChunks.toLocaleString('en-US')} dispatches ` +
                 `(${hklsPerChunk} hkl/chunk x ${numPeakCombos} peak combos). This will be very slow. ` +
                 `Reduce "Peaks to Combine" or "HKL Basis Size".`);
         }
@@ -633,7 +637,18 @@ class WebGPUEngine {
         const finalFomCount = Math.min(qObsArray.length, targetFomCount);
 
         configViewU32[0] = 0;                                   // z_offset (overwritten per chunk)
-        configViewU32[1] = baseParams.impurity_peaks;
+        // Each trial solves K peaks exactly, so those K contribute no residual,
+        // and the FoM then drops the `impurity` worst ones: only
+        // finalFomCount - K - impurity peaks actually test a cell. With few
+        // peaks that is zero or less -- every geometrically valid cell passed
+        // and the candidate buffer filled at once (triclinic, 7 peaks, 1
+        // impurity). Keep at least one testing peak.
+        const effectiveImpurity = Math.min(baseParams.impurity_peaks, Math.max(0, finalFomCount - K_VALUE - 1));
+        if (effectiveImpurity < baseParams.impurity_peaks) {
+            console.warn(`[gpu] ${cfg.systemName}: impurity allowance of the GPU filter lowered from ` +
+                         `${baseParams.impurity_peaks} to ${effectiveImpurity} (${finalFomCount} peaks scored, ${K_VALUE} solved exactly).`);
+        }
+        configViewU32[1] = effectiveImpurity;
         configViewU32[2] = finalFomCount;
         // n_hkls, NOT hklBasisArray.length / 4: the triclinic basis is packed at
         // 8 f32 per reflection, so the old literal 4 would have told the shader
@@ -889,14 +904,17 @@ class WebGPUEngine {
                     if (onIntermediateResults && newBatch.length > 0) onIntermediateResults(newBatch);
                 }
 
-                if (progressCallback) progressCallback((i + 1) / totalChunks, numSolutions);
+                if (progressCallback) progressCallback((i + 1) / totalChunks, Math.min(numSolutions, maxSolutions));
                 // Report progress for this chunk BEFORE breaking, otherwise the
                 // bar freezes short of 100% on exactly the runs that hit the cap.
                 // A buffer that fills on the very last chunk without turning a
                 // candidate away (firstIncomplete untouched) searched everything:
                 // that is a complete run, not one "truncated at 100%".
                 if (numSolutions >= maxSolutions) {
-                    const complete = i === totalChunks - 1 && firstIncomplete === 0xFFFFFFFF;
+                    // >= totalHklCombos, not === 0xFFFFFFFF: padding invocations of
+                    // the last chunk (HKL index past the end) also mark themselves
+                    // incomplete once the buffer is full, and no real trial was lost.
+                    const complete = i === totalChunks - 1 && firstIncomplete >= totalHklCombos;
                     if (!complete) stoppedEarly = true;
                     break;
                 }

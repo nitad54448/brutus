@@ -9,7 +9,10 @@
 // label it carried .file-input-label, whose background overrode
 // .btn-secondary and made it a visibly different colour from `Save as`.
 if (ui.fileInputLabel) ui.fileInputLabel.addEventListener('click', () => {
-    if (ui.fileInput) ui.fileInput.click();
+    if (!ui.fileInput) return;
+    const open = () => ui.fileInput.click();
+    if (typeof guardSessionLoss === 'function') guardSessionLoss('Loading a pattern', open);
+    else open();
 });
 ui.fileInput.addEventListener('change', async (e) => {
     const file = e.target.files[0];
@@ -87,6 +90,7 @@ ui.fileInput.addEventListener('change', async (e) => {
     let int_out = [];
     let stoppedAtIndex = -1;
     let outOfRangeCount = 0;
+    let negativeCount = 0;
 
     for (let i = 0; i < tth_in.length; i++) {
         const tth = tth_in[i];
@@ -104,6 +108,7 @@ ui.fileInput.addEventListener('change', async (e) => {
 
         // Only add if it's a valid, finite point (round to 6 decimal places)
         tth_out.push(Number(tth.toFixed(6)));
+        if (intensity < 0) negativeCount++;
         int_out.push(Number(Math.max(0, intensity).toFixed(6))); // Clamp negative intensities to 0
     }
     
@@ -126,9 +131,23 @@ ui.fileInput.addEventListener('change', async (e) => {
          showStatus("Error: No valid data could be read from file.", "error");
         return;
     }
+    if (negativeCount > 0) {
+        notes.push(`${negativeCount} negative intensit${negativeCount === 1 ? 'y was' : 'ies were'} set to zero (a background-subtracted pattern?).`);
+    }
 
-    if (tth_out.some((t, i) => i > 0 && t < tth_out[i - 1])) {
+    let descendingSteps = 0;
+    for (let i = 1; i < tth_out.length; i++) if (tth_out[i] < tth_out[i - 1]) descendingSteps++;
+    if (descendingSteps > 0) {
         console.warn("Unordered 2θ scan detected. Sorting ascending to prevent binary search failure...");
+        // A scan recorded from high to low angle is simply reversed. Anything
+        // else (several scans in one file, or a format read as two columns
+        // that is not) is re-sorted too, but the user is told: sorted garbage
+        // looks like a pattern.
+        const fullyDescending = descendingSteps >= tth_out.length - 1;
+        if (!fullyDescending) {
+            notes.push(`${descendingSteps} of ${tth_out.length} points were out of 2θ order and were re-sorted: ` +
+                       `several scans in one file, or a format this reader does not know?`);
+        }
         const combined = tth_out.map((t, i) => ({ t, int: int_out[i] })).sort((a, b) => a.t - b.t);
         tth_out = combined.map(item => item.t);
         int_out = combined.map(item => item.int);
@@ -177,6 +196,7 @@ ui.fileInput.addEventListener('change', async (e) => {
         (parsed.wavelength ? { single: parsed.wavelength } : null);
     const fileWl = fileRadiation ? classifyFileWavelength(fileRadiation) : { wavelength: null, presetMatch: null };
     loadedFileMeta = { size: file.size, radiation: fileRadiation };
+    if (fileWl.note) notes.push(fileWl.note);
     if (fileWl.presetMatch) {
         ui.wavelengthPreset.value = fileWl.presetMatch;
         handleWavelengthPresetChange({ onLoad: true });

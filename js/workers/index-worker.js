@@ -68,8 +68,16 @@ if (systemToSearch === 'cubic') {
     } else if (systemToSearch === 'hexagonal') {
         indexTetragonalOrHexagonal(data, workerState, self.postMessage.bind(self), 'hexagonal');
     } else if (systemToSearch === 'post_process') {
-        // Inject the GPU solutions into the worker so it runs them through findTransformedSolutions
-        foundSolutions.push(...(data.gpuSolutions || []));
+        // Inject the GPU solutions into the worker so it runs them through findTransformedSolutions,
+        // and seed foundSolutionMap so weaker duplicates of existing GPU cells do not consume MAX_POST slots.
+        for (const sol of (data.gpuSolutions || [])) {
+            const idx = foundSolutions.push(sol) - 1;
+            const key = getSolutionKey(sol);
+            if (key) {
+                const prev = foundSolutionMap.get(key);
+                if (!prev || sol.m20 > prev.m20) foundSolutionMap.set(key, { m20: sol.m20, index: idx });
+            }
+        }
     }
 
     self.postMessage({ type: 'progress', payload: 80 });

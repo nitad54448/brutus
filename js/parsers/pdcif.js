@@ -10,8 +10,11 @@
     // Values may carry s.u.'s in parentheses ("1234(35)"); loop rows may
     // wrap across lines, so loops are read token by token.
     const parsePdCifFile = (text) => {
-        const items = {};          // single-valued tags
-        const loops = [];          // { tags: [...], values: [...] }
+        // One scope per data_ block: { items: single-valued tags, loops: [{ tags, values }] }.
+        // A single global scope let block 2's _pd_meas_2theta_range_* (or its
+        // wavelength) be applied to block 1's intensities.
+        const blocks = [{ items: {}, loops: [] }];
+        let cur = blocks[0];
         // Keep quoted/text-field tokens distinct from syntax. Comments start
         // only outside strings, and a scalar value may be on the next line.
         const tokens = [];
@@ -40,16 +43,19 @@
             (isTag(token) || /^(?:loop_|stop_|global_|data_.*|save_.*)$/i.test(token.value));
         for (let i = 0; i < tokens.length;) {
             const token = tokens[i++];
-            if (!token.quoted && /^loop_$/i.test(token.value)) {
+            if (!token.quoted && /^data_/i.test(token.value)) {
+                cur = { items: {}, loops: [] };
+                blocks.push(cur);
+            } else if (!token.quoted && /^loop_$/i.test(token.value)) {
                 const loop = { tags: [], values: [] };
                 while (isTag(tokens[i])) loop.tags.push(tokens[i++].value.toLowerCase());
                 if (!loop.tags.length) throw new Error('pdCIF: loop has no column tags.');
                 while (tokens[i] && !isSyntax(tokens[i])) loop.values.push(tokens[i++].value);
                 if (loop.values.length % loop.tags.length) throw new Error('pdCIF: incomplete data loop row.');
-                loops.push(loop);
+                cur.loops.push(loop);
             } else if (isTag(token)) {
                 if (!tokens[i] || isSyntax(tokens[i])) throw new Error(`pdCIF: missing value for ${token.value}.`);
-                items[token.value.toLowerCase()] = tokens[i++].value;
+                cur.items[token.value.toLowerCase()] = tokens[i++].value;
             }
         }
         const cifNumber = (v) => {
@@ -66,23 +72,26 @@
         const TTH_TAGS = ['_pd_meas_2theta_scan', '_pd_proc_2theta_corrected', '_pd_meas_angle_2theta', '_pd_proc_2theta_scan'];
         const INT_TAGS = ['_pd_meas_counts_total', '_pd_meas_intensity_total', '_pd_proc_intensity_total',
                           '_pd_proc_intensity_net', '_pd_meas_intensity_net', '_pd_meas_counts_net'];
-        let tth = null, intensity = null;
-        for (const lp of loops) {
-            const tTag = TTH_TAGS.find(t => lp.tags.includes(t));
-            const iTag = INT_TAGS.find(t => lp.tags.includes(t));
-            if (!iTag) continue;
-            const y = column(lp, iTag);
-            if (tTag) { tth = column(lp, tTag); intensity = y; break; }
-            // Range-described scan: _pd_meas_2theta_range_min / _max / _inc.
-            const pre = ['_pd_meas_2theta_range_', '_pd_proc_2theta_range_']
-                .find(p => Number.isFinite(cifNumber(items[p + 'min'])) && Number.isFinite(cifNumber(items[p + 'inc'])));
-            if (pre) {
-                const start = cifNumber(items[pre + 'min']), inc = cifNumber(items[pre + 'inc']);
-                tth = y.map((_, k) => start + k * inc);
-                intensity = y;
-                break;
+        const patternOf = ({ items, loops }) => {
+            for (const lp of loops) {
+                const tTag = TTH_TAGS.find(t => lp.tags.includes(t));
+                const iTag = INT_TAGS.find(t => lp.tags.includes(t));
+                if (!iTag) continue;
+                const y = column(lp, iTag);
+                if (tTag) return { tth: column(lp, tTag), intensity: y };
+                // Range-described scan: _pd_meas_2theta_range_min / _max / _inc.
+                const pre = ['_pd_meas_2theta_range_', '_pd_proc_2theta_range_']
+                    .find(p => Number.isFinite(cifNumber(items[p + 'min'])) && Number.isFinite(cifNumber(items[p + 'inc'])));
+                if (pre) {
+                    const start = cifNumber(items[pre + 'min']), inc = cifNumber(items[pre + 'inc']);
+                    return { tth: y.map((_, k) => start + k * inc), intensity: y };
+                }
             }
-        }
+            return null;
+        };
+        const withPattern = blocks.map(b => ({ block: b, pattern: patternOf(b) })).filter(e => e.pattern);
+        const tth = withPattern.length ? withPattern[0].pattern.tth : null;
+        const intensity = withPattern.length ? withPattern[0].pattern.intensity : null;
         if (!tth || !intensity) {
             throw new Error("Could not find _pd_meas_2theta_scan and intensity data in pdCIF file.");
         }
@@ -94,13 +103,24 @@
         // Radiation: either one wavelength, or a looped list (doublet) with
         // optional weights. The doublet is Kα1 + Kα2; its ratio is the
         // weight of the longer line relative to the shorter one.
+        // Taken from the block that holds the pattern; a file that keeps the
+        // radiation in a separate (instrument) block is searched as a whole.
         const radiation = {};
+        const hasWl = b => b.loops.some(lp => lp.tags.includes('_diffrn_radiation_wavelength')) ||
+            Number.isFinite(cifNumber(b.items['_diffrn_radiation_wavelength']));
+        const wlBlock = hasWl(withPattern[0].block) ? withPattern[0].block : (blocks.find(hasWl) || withPattern[0].block);
+        const { items, loops } = wlBlock;
         const wlLoop = loops.find(lp => lp.tags.includes('_diffrn_radiation_wavelength'));
         if (wlLoop) {
             const wl = column(wlLoop, '_diffrn_radiation_wavelength');
             const wt = column(wlLoop, '_diffrn_radiation_wavelength_wt');
-            const order = wl.map((v, k) => [v, wt ? wt[k] : NaN])
-                .filter(([v]) => Number.isFinite(v)).sort((x, y) => x[0] - y[0]);
+            let order = wl.map((v, k) => [v, wt ? wt[k] : NaN]).filter(([v]) => Number.isFinite(v));
+            // More than two lines (a Kβ entry, say): the doublet is the two
+            // strongest, not the two shortest.
+            if (order.length > 2 && order.every(([, w]) => Number.isFinite(w))) {
+                order = order.sort((x, y) => y[1] - x[1]).slice(0, 2);
+            }
+            order.sort((x, y) => x[0] - y[0]);
             if (order.length >= 2) {
                 radiation.ka1 = order[0][0];
                 radiation.ka2 = order[1][0];
@@ -113,5 +133,9 @@
         } else if (Number.isFinite(cifNumber(items['_diffrn_radiation_wavelength']))) {
             radiation.single = cifNumber(items['_diffrn_radiation_wavelength']);
         }
-        return { tth: tthOut, intensity: intOut, radiation };
+        const out = { tth: tthOut, intensity: intOut, radiation };
+        if (withPattern.length > 1) {
+            out.notes = [`The pdCIF holds ${withPattern.length} patterns: only the first was loaded.`];
+        }
+        return out;
     };

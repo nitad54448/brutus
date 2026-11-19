@@ -119,10 +119,10 @@ const SG_SYMBOL_DIRECTIONS = {
                    { glide: 'h0l', axis: '0k0', names: { 2: '2\u2081' }, inZones: ['hk0', '0kl'] },
                    { glide: 'hk0', axis: '00l', names: { 2: '2\u2081' }, inZones: ['h0l', '0kl'] }],
     monoclinic:   [{ glide: 'h0l', axis: '0k0', names: { 2: '2\u2081' }, inZones: [] }],
-    tetragonal:   [{ glide: 'hk0', axis: '00l', names: { 2: '4\u2082', 4: '4\u2081' }, inZones: ['h0l', '0kl'] },
+    tetragonal:   [{ glide: 'hk0', axis: '00l', names: { 2: '4\u2082', 4: '4\u2081' }, inZones: ['h0l', '0kl', 'hhl'] },   // hhl: l=2n implies 00l: l=2n too
                    { glide: 'h0l', axis: 'h00', names: { 2: '2\u2081' }, inZones: ['hk0', 'h0l'] },
                    { glide: 'hhl', axis: null,  names: {}, inZones: [] }],
-    cubic:        [{ glide: 'hk0', axis: '00l', names: { 2: '4\u2082', 4: '4\u2081' }, inZones: ['h0l', '0kl'] },
+    cubic:        [{ glide: 'hk0', axis: '00l', names: { 2: '4\u2082', 4: '4\u2081' }, inZones: ['h0l', '0kl', 'hhl'] },
                    { glide: 'hhl', axis: null,  names: {}, inZones: [] }],
     hexagonal:    [{ glide: null,  axis: '00l', names: { 2: '6\u2083', 3: '3\u2081', 6: '6\u2081' },
                      inZones: ['h-hl', 'hhl'] },

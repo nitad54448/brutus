@@ -17,7 +17,7 @@
 //    qsq   = 1/d^2 = 4 sin^2(theta) / lambda^2      [ A^-2 ]
 //            The indexing quantity. Linear in the quadratic form, which is
 //            the whole reason it is used:
-//                qsq = h^2 A + k^2 B + l^2 C + hk D + hl E + kl F
+//                qsq = h^2 A + k^2 B + l^2 C + kl D + hl E + hk F
 //            This is what the least-squares fit solves for, and it is what
 //            EVERY q-named identifier in js/crystallography/ means: q_obs, q_max,
 //            q_calc_sorted, q_to_match, peaks_sorted_by_q, get_q_tolerance,
@@ -38,7 +38,9 @@ const RAD = Math.PI / 180.0;
 const DEG = 180.0 / Math.PI;
 const metricFromCell = (cell) => {
     const a = cell.a; const b = cell.b ?? cell.a; const c = cell.c ?? cell.a;
-    const alpha = (cell.alpha ?? 90) * RAD; const beta  = (cell.beta  ?? 90) * RAD; const gamma = (cell.gamma ?? 90) * RAD;
+    const alpha = (cell.alpha ?? 90) * RAD; const beta  = (cell.beta  ?? 90) * RAD;
+    // A hexagonal cell that carries no gamma is 120, as everywhere else.
+    const gamma = (cell.gamma ?? (cell.system === 'hexagonal' ? 120 : 90)) * RAD;
     
     // Compute cosines
     let ca = Math.cos(alpha), cb = Math.cos(beta), cg = Math.cos(gamma);
@@ -96,8 +98,17 @@ const getSymmetry = (a, b, c, alpha, beta, gamma, tol = BRUTUS_LIMITS.symmetryTo
 const standardizeCell = (cell) => {
     const newCell = { ...cell };
     switch (cell.system) {
-        case 'tetragonal': { const axes = [cell.a, cell.b ?? cell.a, cell.c ?? cell.a]; const tol = BRUTUS_LIMITS.tetragonalAxisTolerance; let uniqueAxis, repeatedAxis; if (Math.abs(axes[0] - axes[1]) < tol) { uniqueAxis = axes[2]; repeatedAxis = axes[0]; } else if (Math.abs(axes[0] - axes[2]) < tol) { uniqueAxis = axes[1]; repeatedAxis = axes[0]; } else { uniqueAxis = axes[0]; repeatedAxis = axes[1]; } newCell.a = repeatedAxis; newCell.b = repeatedAxis; newCell.c = uniqueAxis; break; }
-        case 'orthorhombic': { const sorted = [cell.a, cell.b, cell.c].sort((x,y)=>x-y); newCell.a=sorted[0]; newCell.b=sorted[1]; newCell.c=sorted[2]; break; }
+        case 'tetragonal': {
+            const [a, b, c] = [cell.a, cell.b ?? cell.a, cell.c ?? cell.a];
+            const dAB = Math.abs(a - b), dAC = Math.abs(a - c), dBC = Math.abs(b - c);
+            let uniqueAxis, repeatedAxis;
+            if (dAB <= dAC && dAB <= dBC) { repeatedAxis = 0.5 * (a + b); uniqueAxis = c; }
+            else if (dAC <= dBC) { repeatedAxis = 0.5 * (a + c); uniqueAxis = b; }
+            else { repeatedAxis = 0.5 * (b + c); uniqueAxis = a; }
+            newCell.a = repeatedAxis; newCell.b = repeatedAxis; newCell.c = uniqueAxis;
+            break;
+        }
+        case 'orthorhombic': { const sorted = [cell.a, cell.b ?? cell.a, cell.c ?? cell.a].sort((x,y)=>x-y); newCell.a=sorted[0]; newCell.b=sorted[1]; newCell.c=sorted[2]; break; }
         case 'cubic': { newCell.b = newCell.a; newCell.c = newCell.a; break; }
     }
     return newCell;

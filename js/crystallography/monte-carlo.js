@@ -34,7 +34,7 @@ const MC_NPAR = {
     orthorhombic: 3, monoclinic: 4, triclinic: 6
 };
 // Cell -> reciprocal parameter vector, matching getLSDesignRow's column order
-// exactly. getQcalc(hkl, cell) === dot(getLSDesignRow(hkl, system), vector).
+// exactly: 1/d^2 of a reflection is dot(getLSDesignRow(hkl, system), vector).
 function mcCellToParams(cell) {
     const sys = cell.system;
     const a = cell.a, b = cell.b ?? cell.a, c = cell.c ?? cell.a;
@@ -228,12 +228,17 @@ function monteCarloPolish(sol, data, state, opts) {
         const hi = p0.map((p, i) => p + Math.abs(p) * fracRange * 2 + scales[i] * 2);
 
         const rng = mcMakeRng(seed);
-        const z0 = refineZero ? (sol.zero_correction || 0) : 0;
+        // The parent's fitted zero is part of the cell. With "Refine Zero" off it
+        // is HELD FIXED, not dropped: evaluating at zero 0 degraded the baseline
+        // and let a worse, offset-absorbing cell be reported as an improvement
+        // (swap-search.js holds it fixed the same way).
+        const z0 = sol.zero_correction || 0;
+        const carryZero = refineZero || z0 !== 0;
 
         // --- reference state -------------------------------------------------
         const baseCell = mcParamsToCell(p0, system, max_volume, sol.lattice, data);
         if (!baseCell) return null;
-        if (refineZero) baseCell.zero_correction = z0;
+        if (carryZero) baseCell.zero_correction = z0;
         const baseEval = mcEvaluateCell(baseCell, ctx);
         if (!baseEval) return null;
         const baseSmooth = mcSmoothScore(baseEval.qsorted, peaks_sorted_by_q, tolFn, z0, wavelength);
@@ -271,7 +276,7 @@ function monteCarloPolish(sol, data, state, opts) {
 
             const trialCell = mcParamsToCell(trialP, system, max_volume, sol.lattice, data);
             if (!trialCell) continue;
-            if (refineZero) trialCell.zero_correction = trialZ;
+            if (carryZero) trialCell.zero_correction = trialZ;
 
             let qsorted;
             try { qsorted = generateQArray_for_worker(trialCell, q_max, wavelength); }
@@ -317,7 +322,7 @@ function monteCarloPolish(sol, data, state, opts) {
 
         bestCell = mcParamsToCell(bestP, system, max_volume, sol.lattice, data);
         if (!bestCell) return null;
-        if (refineZero) bestCell.zero_correction = bestZ;
+        if (carryZero) bestCell.zero_correction = bestZ;
 
         let finalCell = bestCell;
         const polished = mcLeastSquaresPolish(bestCell, data, state, ctx);
@@ -498,6 +503,9 @@ function mcLeastSquaresPolish(cell, data, state, ctx) {
             } else {
                 out.zero_correction = z;
             }
+        } else if (z) {
+            // Zero held fixed: the pairing above used it, so the cell keeps it.
+            out.zero_correction = z;
         }
         out.volume = getVolume(out);
         if (!isFinite(out.volume) || out.volume <= 0) return null;

@@ -91,17 +91,24 @@ something behaves the way it does.
    preset (Kα₂ stripping becomes available, but stays off), a monochromated Kα1
    line the Kα1 preset. A file that fails to load replaces nothing: the current
    pattern, peaks and solutions are kept.
-2. **Detect peaks** (Peaks tab). Adjust `Min peak (%)`, `Prom. (%)`, `Radius (Å⁻¹)` and
-   `Smooth. (Å⁻¹)` until the marks match what you see.
+2. **Detect peaks** (Peaks tab). Adjust `Min peak (%)`, `Prominence (%)`, `Bkg radius (Å⁻¹)` and
+   `Smoothing (Å⁻¹)` until the marks match what you see.
 3. **Curate the peak list.** This is the step that decides whether indexing
-   works. Fix positions, delete impurity lines and any Kα₂ peak that was not
+   works. (Once you have edited the list by hand, changing the 2θ range or the
+   radiation no longer re-detects the peaks and discards your edits; only the
+   four peak-finding sliders do, and loading another pattern asks first.) Fix positions, delete impurity lines and any Kα₂ peak that was not
    flagged (keep the yellow, flagged ones; see *Kα₂ doublets* below), add
-   anything the detector missed with `Ctrl + Click`. Fifteen to twenty clean
+   anything the detector missed with `Ctrl + Click` (on a touch screen: tick
+   `Add peak` above the plot and tap). Fifteen to twenty clean
    peaks, with nothing spurious at low angle, is the target.
-4. **Set parameters** (Data and Indexing tabs). Radiation preset, `Strip K-alpha2` whenever the Kα
+4. **Set parameters** (radiation on the Data tab, search limits and crystal
+   systems on the Indexing tab). Radiation preset, `Strip Kα₂` whenever the Kα
    doublet is resolved in your pattern (see *Kα₂ doublets* below),
-   a chemically sensible `Max Volume`, and a `2θ Error` that matches your data
-   (≈0.02° synchrotron, ≈0.05° typical lab). Then pick the crystal systems:
+   a chemically sensible `Max Volume`, the number of `Impurity Peaks` the list
+   may hold (it is also what a lattice centering may carry as lines against
+   it), and a `2θ Error` that matches your data
+   (≈0.02° synchrotron, ≈0.05° typical lab). Decimal fields take a point or a
+   comma. Then pick the crystal systems:
    every checked system is searched, one after the other. All are checked by
    default except triclinic, which is rare and the most expensive. The lines
    under the search parameters show, for each checked system, the HKL basis,
@@ -117,7 +124,7 @@ something behaves the way it does.
 
 ## Kα₂ doublets
 
-With a Kα-average preset and `Strip K-alpha2` off, Brutus flags resolved Kα₂
+With a Kα-average preset and `Strip Kα₂` off, Brutus flags resolved Kα₂
 peaks (yellow rows) and keeps them out of indexing. Their Kα₁ parents (rows
 marked `*`) are pure Kα₁ lines, so they are indexed and refined with λ(Kα₁);
 every other peak uses the wavelength in the `Wavelength (Å)` box, the Kα
@@ -175,11 +182,12 @@ The search parameters are shared by all systems and rarely need touching:
 | `HKL Basis (% / unknown)` | 5 | Size of the HKL basis, in percent of each system's full list, per unknown cell parameter: 10 % for tetragonal and hexagonal (2 unknowns), 15 % for orthorhombic, 20 % for monoclinic, 30 % for triclinic. Cubic always searches its whole list (752 hkl, 9,024 trials), which costs next to nothing. Orthorhombic and monoclinic never go below all 36 axial reflections plus 40 mixed ones. Typical range 2–12. |
 | `Depth` | 3 | Peaks combined = number of unknowns + Depth: 6 for orthorhombic, 7 for monoclinic, 9 for triclinic. Cubic, tetragonal and hexagonal have only one or two unknowns and use three times that: 12 and 15. Always capped by the peaks you have picked. |
 | `FoM Tolerance` | 1.25 | Threshold of the GPU pre-filter. Lower is stricter. |
-| `Candidates` | 100 | Candidate buffer, in thousands of cells, per system. |
+| `Candidate buffer` | 100 | In thousands of cells, per system. |
 
 If a system fills the candidate buffer, its search stops early and the run moves
-on to the next system. The status line and the PDF report then say how much of
-it was actually searched, for example `Orthorhombic at 0.67%`. A cell missing
+on to the next system. The message that ends the run (it stays in the status
+bar) and the PDF report then say how much of it was actually searched, for
+example `Orthorhombic at 0.67%`. A cell missing
 from the part that was never searched means nothing, so make the search more
 selective rather than enlarging the buffer: lower `FoM Tolerance` or
 `2θ Error`, reduce `Max Volume`, or use a smaller `Depth` or HKL basis.
@@ -192,6 +200,9 @@ The list keeps at most 50 solutions (plus the partner of an ≡ pair), best M(20
 descriptions of one lattice are merged. Every system that has cells keeps a reserved share of those 50
 (50 divided by the number of systems present, so 25 each for two, 8 for six); places a system does not fill go
 to the best remaining cells. While a run goes on the working list is cut the same way, from 500 to 400. The
+run that just finished takes the 50 places first; cells of earlier runs fill what is left. When distinct
+cells are dropped by the limit, the closing message and the Log say how many. A run that finds nothing says
+so, and why, even when solutions of earlier runs are still listed. The
 Log gives the count per system after the sieve. Details: `brutus_help.html`, *Evaluating Solutions*.
 
 ---
@@ -211,7 +222,7 @@ listed.
 **Space Group MC** runs on request, for one cell. It refines the cell under each
 hypothesis in turn and ranks *extinction classes* — sets of space groups that
 powder data provably cannot separate — by a log-odds score, with a margin over
-the runner-up and a `NOT DECISIVE` flag when that margin is too small to call.
+the runner-up and a "not decisive" note (an `SG?` badge on the solution) when that margin is too small to call.
 This is the one that claims a winner, and the PDF report reproduces its
 conclusion rather than recomputing anything.
 
@@ -240,15 +251,16 @@ The **Solution** menu works on the open solution. Besides Test Space Group it
 offers two tools for choosing a group by hand:
 
 - **Explore Space Group…** attaches any of the 530 settings to the solution and
-  draws its allowed reflections (**Sim**). A solution can hold several groups;
+  draws its allowed reflections (the **Space group** layer of the plot). A solution can hold several groups;
   they are saved in the project, listed in the PDF report and written to the
   pdCIF.
 - **Convert…** carries the cell to a maximal **subgroup** (translationengleiche
   or klassengleiche, listed from the operators with
   `sg_subgroups.js`) or to another group related by a change of axes
   (`sg_convert.js`), and adds the result as a new solution. The subgroups are
-  named by matching their operators against `sg_ops.json`, which can leave a
-  few unnamed (the search stops after 30 s). The M(20) of the new solution is
+  named by matching their operators against `sg_ops.json`, from a reduced
+  basis of each subgroup's lattice (a fraction of a second for most groups,
+  R-centred ones included). The M(20) of the new solution is
   the parent's: it is not recomputed.
 
 The technical guide (`Help` in the title bar) describes both in full.
@@ -322,7 +334,7 @@ to different indices, and applying it would be wrong.
 | `shaders/*.wgsl` | the compute kernels: `highsym_solver.wgsl` (cubic, tetragonal, hexagonal), `ortho_solver.wgsl`, `monoclinic_solver.wgsl`, `triclinic_solver.wgsl` |
 | `sg_ops.json` | the space-group database |
 | `css/` | `styles.css`, `workspace.css`, `dialogs.css`, `inter-font.css`, and `Inter-Variable.ttf` (styling and bundled font) |
-| `vendor/` | third-party browser libraries (`chart.umd.js`, `hammer.min.js`, `chartjs-plugin-zoom.min.js`, `jspdf.umd.min.js`) |
+| `vendor/` | third-party browser libraries (`chart.umd.js`, `hammer.min.js`, `chartjs-plugin-zoom.min.js`, `jspdf.umd.min.js`), and `vendor/mathjax/tex-svg.js` (MathJax 3.2.2), which typesets the formulas of `brutus_help.html` without a network connection |
 
 **Tooling** — not deployed, not needed to run anything:
 
@@ -332,12 +344,14 @@ to different indices, and applying it would be wrong.
 | `tests/check_sg_ops.mjs` | validates the database against the application |
 | `tests/check_pipeline.mjs` | verifies the app (`js/indexing/run.js`), the engine and the shaders still agree on how the HKL basis is packed, for all six systems |
 | `tests/check_manual_sg.mjs` | checks that all 530 settings calculate, the F extinctions, Pa-3 and the filter restoration |
-| `tests/check_workspace_browser.mjs` | real-page tests including project precision, restored PDF analysis, import security and irregular XRDML round trips; `BRUTUS_CHROME` overrides the browser path, and `BRUTUS_TEST_GPU=1` also compiles and dispatches all six GPU solvers |
-| `tests/check_load_order.mjs` | checks that the scripts in `index.html` and the worker manifest load in a safe order (nothing runs before what it uses is defined) and that the two lists agree. Needs `npm install --no-save typescript` |
+| `tests/check_workspace_browser.mjs` | real-page tests including project precision, restored PDF analysis, import security and irregular XRDML round trips; `BRUTUS_CHROME` overrides the browser path, and `BRUTUS_TEST_GPU=1` also compiles and dispatches all six GPU solvers, and checks that a search which fills its candidate buffer exactly is not reported as truncated |
+| `tests/check_load_order.mjs` | checks that the scripts in `index.html` and the worker manifest load in a safe order (nothing runs before what it uses is defined) and that the two lists agree. Needs `npm install --no-save typescript@5` |
 | `tests/check_ui_regressions.mjs` | checks file-load races, scan sorting, numeric inputs, Kα₂ tolerance updates, indexing locks and Save-dialog keyboard behavior. Run with `node --test tests/check_ui_regressions.mjs`; no dependencies needed |
 | `tests/check_parser_regressions.mjs` | malformed input rejection, pdCIF tokenization, explicit-angle exports and consistent space-group identifiers |
 | `tests/check_project_regressions.mjs` | lossless project values, absence Sets and infinite margins, import validation and rollback, and escaped solution markup |
-| `tests/check_science_boundaries.mjs` | exact fits, uncertainty at the monoclinic 90° fold, geometric volumes and bounds after refinement |
+| `tests/check_science_boundaries.mjs` | exact fits, uncertainty at the monoclinic 90° fold, geometric volumes and bounds after refinement, the line count of M(N), a zero offset larger than the tolerance, fits with no degree of freedom, R/P twins of a cubic lattice, and the zero held fixed in Refine |
+| `tests/check_convert.mjs` | Convert: every maximal subgroup of R-3c, Pnma and C2/c is named, a change of setting keeps the volume, a supergroup needs a metric that has its symmetry. Run with `node --test tests/check_convert.mjs` |
+| `tests/check_absences.mjs` | systematic-absence analysis on ideal patterns of fourteen space groups: centring, no violation for the true setting, the characteristic reflection conditions, independence of the zero correction. Run with `node --test tests/check_absences.mjs` (a few seconds) |
 | `tests/check_device_loss.mjs` | interruption bookkeeping, partial-result analysis, and protection from stale GPU/run callbacks |
 | `tests/regression_test.mjs` | Node regression tests of the crystallography code: known cubic, tetragonal, hexagonal and orthorhombic cells, Niggli reduction, error propagation against Monte Carlo, Kα₁ lines indexed with λ(Kα₁), and the final sieve keeping the most symmetric description of a lattice, or both when a less symmetric one fits clearly better (about three minutes) |
 
@@ -438,11 +452,13 @@ The title bar holds **About** (shown in the right panel), **⇄ Panels**,
 the **File** and **Solution** menus, **Report**, **Index** and a Dark switch.
 **File** contains pattern loading, pattern export, project saving/loading and
 unloading. **Solution** acts on the solution open in the Solutions tab and is
-disabled without one: **Refine** (Monte-Carlo), **Test Space Group** (Space Group
+disabled without one: **Refine** (Monte-Carlo; it reports each restart and can be
+stopped, keeping the best cell so far), **Test Space Group** (Space Group
 MC), **Convert…** (to a maximal subgroup, translationengleiche or klassengleiche,
 or to another group; the subgroup lists come from `sg_subgroups.js` and
 `sg_convert.js`, the cell is converted and its M(20) is the parent's),
-**Explore Space Group…**, **Export pdCIF** and **Erase**.
+**Explore Space Group…**, **Export pdCIF** and **Erase** (the message that follows has
+an Undo button; Ctrl+Z does the same).
 
 The left panel is **Data** (pattern and its metadata, 2θ range, radiation, search
 parameters), **Peaks**, **Indexing** (crystal systems, GPU parameters) and
@@ -453,15 +469,25 @@ While a search runs, **Index** turns into a red **Stop** (Esc does the same) and
 everything else is locked until it ends; the plot, Log and History stay readable.
 
 The plot has Linear / √I / log I, then Background, **Data** (the experimental
-pattern), **Exp** (experimentally detected peaks), **Sol** (reflections of the open
-solution) and **Sim** (reflections simulated for the space group of the open solution:
-the one chosen for it, or the first group Test Space Group proposed), Save PNG and a
-mouse-help tooltip. Opening a solution shows its Sol and Sim markers; closing it
+pattern), **Peaks** (experimentally detected peaks), **Cell** (reflections of the open
+solution) and **Space group** (reflections allowed by the space group of the open solution:
+the one chosen for it, or the first group Test Space Group proposed), each with the
+colour of its layer, then Reset view, Save PNG and a
+mouse-help tooltip. Opening a solution shows its Cell and Space group markers; closing it
 deselects it, which also switches the Solution menu off. A solution can hold several
-space groups; the radio button beside each one picks the group drawn as Sim.
+space groups; the radio button beside each one picks the group drawn on the plot.
+A closed solution row shows the free angles as well (β for monoclinic, all three for
+triclinic); an open one gives every refined parameter with its standard deviation,
+M(N) and F(N).
 **Report** prints the open solution only, or all listed solutions when none is open.
+Its parameter block is that of the last run (recorded when the search started), and says
+so; anything changed since is named on a line of its own.
 The Log tab narrates each run: parameters, the plan, time and candidate cells of every
-crystal system, the sieve and the space-group analysis. The status bar is one line: the
+crystal system, the sieve and the space-group analysis. During a run a thin bar under the
+title bar shows the progress, measured in trials (so the long monoclinic search is not
+squeezed into one fifth of it), and the status bar gives the system, its percentage, the
+candidates so far and an estimate of the time left. An error message stays until it is
+clicked away or replaced. The status bar is one line: the
 current status under the controls, the position under the plot pointer where the
 plot starts (at the left when the panels are swapped), then the open solution and
 the version (right).
@@ -477,7 +503,7 @@ It asks before saving a project larger than 10 MB, and before saving a report of
 more than 100 pages (these two only when you save). Every dialog and notice follows the light or dark theme
 of the window. Messages
 and run summaries appear in Log. Green manual space-group ticks have the same
-position/HKL tooltips as blue calculated ticks. In **Snap: HKL** mode, a manual
+position/HKL tooltips as blue calculated ticks. In **Snap: Calc** mode, a manual
 comparison uses its allowed reflections as snap targets.
 
 **File > Save project** downloads a `.brutus` project containing the original
