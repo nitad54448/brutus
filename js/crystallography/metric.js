@@ -138,7 +138,11 @@ const choleskyDecomposition = (matrix) => {
             for (let k = 0; k < j; k++) sum += L[i][k] * L[j][k];
             if (i === j) {
                 const val = matrix[i][i] - sum;
-                if (!(val > 1e-12) || !isFinite(val)) return null; 
+                // Relative to the diagonal: the rounding left by an exactly
+                // singular normal matrix grows with its entries (9e-10 at a
+                // diagonal of 6e6), and an absolute 1e-12 let that through as a
+                // pivot and split two identical columns arbitrarily.
+                if (!(val > 1e-12 * Math.max(1, Math.abs(matrix[i][i]))) || !isFinite(val)) return null;
                 L[i][j] = Math.sqrt(val);
             } else {
                 if (!isFinite(L[j][j]) || L[j][j] === 0) return null;

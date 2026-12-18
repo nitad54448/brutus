@@ -45,6 +45,9 @@ function syncHeader() {
     // The Solution menu exists only for an open solution.
     const enabled = !!selectedSolution && !isIndexing;
     document.querySelectorAll('[data-sol-action]').forEach(b => { b.disabled = !enabled; });
+    // History's Restore buttons, rendered before a run began, looked usable
+    // all through it (their handler already refused).
+    document.querySelectorAll('#workspace-history button').forEach(b => { b.disabled = isIndexing; });
     const menu = shellNode('solution-menu');
     menu.classList.toggle('is-disabled', !enabled);
     menu.querySelector('summary').setAttribute('aria-disabled', String(!enabled));

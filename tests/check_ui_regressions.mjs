@@ -19,6 +19,8 @@ function harness() {
         },
         createElement: tag => new Element(tag),
         createDocumentFragment: () => new Element('fragment'),
+        querySelector: () => null,
+        querySelectorAll: () => [],
         addEventListener(type, fn) {
             if (!documentEvents.has(type)) documentEvents.set(type, []);
             documentEvents.get(type).push(fn);
@@ -64,9 +66,18 @@ function harness() {
             return target === this || this.children.some(child => child.contains(target));
         }
         appendChild(child) {
-            if (child.tagName === 'FRAGMENT') this.children.push(...child.children);
-            else this.children.push(child);
+            const added = child.tagName === 'FRAGMENT' ? child.children : [child];
+            for (const node of added) node.parent = this;
+            this.children.push(...added);
         }
+        append(...nodes) { nodes.forEach(node => this.appendChild(node)); }
+        replaceChildren(...nodes) { this.children = []; this.append(...nodes); }
+        remove() {
+            if (this.parent) this.parent.children = this.parent.children.filter(child => child !== this);
+            this.parent = null;
+        }
+        get firstElementChild() { return this.children[0] || null; }
+        get childElementCount() { return this.children.length; }
         closest(selector) {
             return selector === 'input, button' && ['INPUT', 'BUTTON'].includes(this.tagName) ? this : null;
         }
@@ -91,6 +102,7 @@ function harness() {
         }
         getBoundingClientRect() { return { left: 0 }; }
     }
+    document.documentElement = new Element('html');
     const ui = new Proxy({}, {
         get(target, name) { return target[name] ||= new Element(); }
     });
@@ -329,4 +341,172 @@ test('a recorded doublet outranks the intended-wavelength hint of a diffractomet
     const hard = classify({ single: 0.0728 });
     assert.equal(hard.wavelength, null);
     assert.match(hard.note, /outside/);
+});
+
+// The workspace (Log, History, projects) loaded whole, on the harness DOM.
+function workspaceHarness() {
+    const h = harness();
+    h.context.queueMicrotask = queueMicrotask;
+    h.context.Chart = { defaults: { plugins: { tooltip: {} } } };
+    h.load('js/core/state.js');
+    h.load('js/data/session.js');
+    h.load('js/core/workspace.js');
+    return h;
+}
+
+test('Ctrl+Z does not restore an erased solution behind an open dialog', async () => {
+    const h = harness();
+    h.load('js/core/state.js');
+    h.load('js/dialogs/context-menu.js');
+    h.context.applySolutionSelection = () => {};
+    h.evaluate(`solutions = [{ system: 'cubic', a: 5, volume: 125, m20: 20 }, { system: 'cubic', a: 6, volume: 216, m20: 10 }];
+        displayedSolutions = solutions.slice(); ctxMenuTargetIndex = 0;`);
+    await h.document.getElementById('ctx-erase').emit('click');
+    assert.equal(h.value('solutions.length'), 1);
+    const ctrlZ = () => {
+        const event = { key: 'z', ctrlKey: true, target: { tagName: 'BUTTON' }, prevented: false, preventDefault() { this.prevented = true; } };
+        h.document.emit('keydown', event);
+        return event;
+    };
+    // Explore Space Group open, focus on one of its buttons.
+    h.document.querySelector = selector => /dialog\[open\]/.test(selector) ? {} : null;
+    assert.equal(ctrlZ().prevented, false);
+    assert.equal(h.value('solutions.length'), 1, 'the restore (and its selection) waits for the dialog to close');
+    h.document.querySelector = () => null;
+    assert.equal(ctrlZ().prevented, true);
+    assert.equal(h.value('solutions.length'), 2);
+});
+
+test('a search failure repeated by every batch is reported once', () => {
+    const h = harness();
+    h.load('js/core/state.js');
+    const before = h.statuses.length;
+    h.evaluate(`recordIndexingFailure('GPU device lost', indexingRunToken); recordIndexingFailure('GPU device lost', indexingRunToken);`);
+    assert.equal(h.statuses.length - before, 1);
+    assert.deepEqual(h.value('indexingFailures'), ['GPU device lost']);
+});
+
+test('the Log adds one line per message and keeps its cap', () => {
+    const h = workspaceHarness();
+    const limit = h.value('BRUTUS_LIMITS.workspace.logEntries');
+    h.evaluate(`for (let i = 0; i < ${limit + 5}; i++) appendWorkspaceLog('message ' + i);`);
+    const list = h.document.getElementById('workspace-log');
+    assert.equal(h.value('workspaceLog.length'), limit);
+    assert.equal(list.childElementCount, limit);
+    assert.match(list.firstElementChild.textContent, /· message 5$/);
+    assert.match(list.children.at(-1).textContent, new RegExp(`· message ${limit + 4}$`));
+});
+
+test('a Start that never searched is not recorded in History; a real run is, with its size', async () => {
+    const h = workspaceHarness();
+    h.evaluate(`captureWorkspace = () => ({ filename: 'a.xy', solutions: [], full: { tth: [10, 20], intensity: [1, 2] } });`);
+    const settle = () => new Promise(resolve => setTimeout(resolve, 0));
+    h.evaluate('indexingSearchStarted = false; recordWorkspaceRun(true); recordWorkspaceRun(false);');
+    await settle();
+    assert.equal(h.value('workspaceHistory.length'), 0);
+    assert.ok(!h.value('workspaceLog').some(entry => /Indexing finished/.test(entry.message)));
+    h.evaluate('indexingSearchStarted = true; recordWorkspaceRun(true); recordWorkspaceRun(false);');
+    await settle();
+    assert.equal(h.value('workspaceHistory.length'), 1);
+    assert.ok(h.value('workspaceLog').some(entry => /Indexing finished/.test(entry.message)));
+    assert.ok(h.evaluate('Math.abs(workspaceHistorySize - workspaceHistoryBytes(workspaceHistory)) <= workspaceHistory.length + 1'));
+});
+
+test('Save project reports a failure instead of rejecting silently', async () => {
+    const h = workspaceHarness();
+    h.context.Blob = Blob;
+    h.evaluate(`captureWorkspace = () => { throw new RangeError('Invalid string length'); };`);
+    await h.document.getElementById('save-project').emit('click');
+    assert.match(h.statuses.at(-1), /too large for the browser/);
+});
+
+test('Open project refuses an oversized file and says why it waits during a run', async () => {
+    const h = workspaceHarness();
+    const input = h.document.getElementById('project-input');
+    const open = (size) => input.emit('change', { target: { value: 'x', files: [{ name: 'p.brutus', size, text: async () => '{}' }] } });
+    await open(600 * 1024 * 1024);
+    assert.match(h.statuses.at(-1), /Could not open project: .*500 MB/);
+    h.evaluate('isIndexing = true');
+    await open(10);
+    assert.match(h.statuses.at(-1), /Wait for indexing to finish/);
+});
+
+test('Explore Space Group names a missing database instead of asking for a solution', async () => {
+    const h = workspaceHarness();
+    h.context.spaceGroupData = null;
+    h.evaluate(`selectedSolution = { system: 'cubic' };`);
+    await h.document.getElementById('browse-sg').emit('click');
+    assert.match(h.statuses.at(-1), /database/);
+    assert.doesNotMatch(h.statuses.at(-1), /Select a solution/);
+});
+
+test('a project never ticks a GPU-only system without WebGPU, and one without a pattern clears the 2θ range', () => {
+    const h = workspaceHarness();
+    Object.assign(h.context, { AXIS_X: { tth: {} }, AXIS_Y: { sqrt: {} }, logSliderToValue: () => 2,
+        manualSGSelect: { value: '' }, rebuildManualSG() {}, applySolutionSelection() {}, webGPUSupportsCompute: false,
+        isGpuOnlySystem: system => ['orthorhombic', 'monoclinic', 'triclinic'].includes(system) });
+    h.document.getElementById('workspace-views').querySelectorAll = () => [];
+    h.document.getElementById('btn-about').setAttribute = () => {};
+    const box = value => ({ value, checked: false, disabled: false });
+    h.ui.systemCheckboxes = [box('cubic'), box('orthorhombic')];
+    h.ui.tthMinSlider.disabled = false; h.ui.tthMinValue.textContent = '10.00';
+    h.evaluate(`applyWorkspace({ filename: '', full: { tth: [], intensity: [] }, working: { tth: [], intensity: [] },
+        peaks: [], solutions: [], selected: -1, background: [],
+        systems: [{ value: 'cubic', checked: true }, { value: 'orthorhombic', checked: true }] })`);
+    assert.equal(h.ui.systemCheckboxes[0].checked, true);
+    assert.equal(h.ui.systemCheckboxes[1].checked, false, 'a box the user cannot untick stays unticked');
+    assert.equal(h.ui.tthMinSlider.disabled, true);
+    assert.equal(h.ui.tthMinValue.textContent, '-');
+});
+
+test('Unload returns the 2θ range to its opening state', async () => {
+    const h = fileHarness();
+    await h.select('range.xy', '10 1\n20 2\n30 3');
+    h.ui.tthMinSlider.disabled = h.ui.tthMaxSlider.disabled = false;
+    h.ui.tthMinValue.textContent = '10.00'; h.ui.tthMaxValue.textContent = '30.00';
+    h.evaluate('clearLoadedFile()');
+    assert.equal(h.ui.tthMinSlider.disabled, true);
+    assert.equal(h.ui.tthMaxSlider.disabled, true);
+    assert.equal(h.ui.tthMinValue.textContent, '-');
+    assert.equal(h.ui.tthMaxValue.textContent, '-');
+});
+
+test('arrow keys step a decimal field but leave a blank one alone', () => {
+    const h = harness();
+    h.context.Event = class { constructor(type) { this.type = type; } };
+    h.load('js/core/inputs.js');
+    const field = value => ({ value, step: '0.01', min: '0', max: '180', disabled: false, readOnly: false,
+        matches: () => true, dispatchEvent() {} });
+    const press = el => {
+        const event = { key: 'ArrowUp', target: el, prevented: false, preventDefault() { this.prevented = true; } };
+        h.document.emit('keydown', event);
+        return event;
+    };
+    const blank = field('');
+    assert.equal(press(blank).prevented, false);
+    assert.equal(blank.value, '', 'a blank field used to jump to its minimum');
+    const typed = field('5.5');
+    assert.equal(press(typed).prevented, true);
+    assert.equal(typed.value, '5.51');
+});
+
+test('sg_ops.json unreadable over file:// says to serve over HTTP', async () => {
+    const h = harness();
+    h.context.location = { protocol: 'file:' };
+    h.context.fetch = async () => { throw new TypeError('Failed to fetch'); };
+    h.context.APP_VERSION_QS = '?v=test';
+    h.load('js/core/sg-database.js');
+    await h.evaluate('loadSpaceGroupData()');
+    assert.match(h.statuses.at(-1), /served over HTTP/);
+    assert.doesNotMatch(h.statuses.at(-1), /build_sg_db/);
+});
+
+test('uncertainties keep their leading digit and combinations of more than n end at once', () => {
+    const h = harness();
+    h.load('js/core/utils.js');
+    assert.equal(h.evaluate('formatWithError(5.4321, 0.3)'), '5.4(3)', '0.3 / 0.1 is 2.9999...: a 3 was read as a 2');
+    assert.equal(h.evaluate('formatWithError(5.4321, 0.0012)'), '5.4321(12)');
+    assert.equal(h.evaluate('formatWithError(5.4321, 1e-12)'), '5.43210000', 'no "(0)" claiming an exact value');
+    assert.equal(h.evaluate('[...createCombinationGenerator(3, 5)].length'), 0);
+    assert.equal(h.evaluate('[...createCombinationGenerator(4, 2)].length'), 6);
 });

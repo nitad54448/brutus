@@ -95,6 +95,21 @@ ui.fileName.classList.remove('is-empty');
 ui.fileChipName.textContent = truncateMiddle(name, 34);
 ui.fileChipName.title = name;   // full name on hover
 };
+// The 2θ range back to its opening state: disabled, no limits, no values.
+// setUIState(false), which resetSessionState() runs, still sees the pattern
+// being replaced and re-enables the range, so a cleared session kept the old
+// file's 2θ limits, live. Without min/max, syncTthEntries blanks the typed
+// fields; the next load sets everything again (setupTthSliders).
+const resetTthRangeControls = () => {
+    for (const [slider, label] of [[ui.tthMinSlider, ui.tthMinValue], [ui.tthMaxSlider, ui.tthMaxValue]]) {
+        if (slider) {
+            slider.disabled = true;
+            if (typeof slider.removeAttribute === 'function') { slider.removeAttribute('min'); slider.removeAttribute('max'); }
+        }
+        if (label) label.textContent = '-';
+    }
+    if (typeof syncTthEntries === 'function') syncTthEntries();
+};
 // Full unload: session state AND the data itself, back to the pristine
 // first-load view. Everything the load path switches ON is switched off here,
 // which is why the two live next to each other.
@@ -112,6 +127,7 @@ loadedFileMeta = null;
 if (ui.fileInput) ui.fileInput.value = '';
 if (ui.fileInputLabel) ui.fileInputLabel.classList.remove('error');
 if (ui.saveAsButton) ui.saveAsButton.disabled = true;
+resetTthRangeControls();
 
 // Re-derive the strip control from the preset instead of force-enabling it:
 // under a custom or Ka1 preset it stays off (there is no Ka2 to strip), and

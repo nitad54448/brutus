@@ -4,8 +4,15 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Brutus-Powder Indexing</title>
-    <!-- Single-source application version -->
-    <script src="js/core/version.js"></script>
+    <!-- The stored theme, before the first paint. js/core/workspace.js applies it
+         again (and owns the switch), but only once every script has loaded: a
+         dark-theme user used to see the light page for the whole load. -->
+    <script>try { if (localStorage.getItem('brutus-theme') === 'dark') document.documentElement.dataset.theme = 'dark'; } catch (_) {}</script>
+    <!-- Single-source application version. Loaded by the loader below, never
+         from the cache, before any other script: a cached copy stamped every
+         file with an OLD ?v=, so the browser mixed cached files of the old
+         build with fetched files of the new one. -->
+    <script type="application/x-brutus-version" src="js/core/version.js"></script>
     <!-- Vendor libraries (bundled locally; no CDN dependencies) -->
     <script type="application/x-brutus" src="vendor/chart.umd.js"></script>
     <script type="application/x-brutus" src="vendor/hammer.min.js"></script>
@@ -84,12 +91,11 @@
     <script type="application/x-brutus" src="js/core/workspace.js"></script>
     <script type="application/x-brutus" src="js/core/shell.js"></script>
     <script type="application/x-brutus" src="js/main.js"></script>
-    <!-- Sequential versioned script loader: appends ?v=<APP_VERSION> from js/core/version.js
-         to every script above so the page, workers, shaders, and space-group file share
-         one cache-busting version string. -->
+    <!-- Sequential versioned script loader: loads js/core/version.js uncached, then
+         appends its ?v=<APP_VERSION> to every script above so the page, workers,
+         shaders, and space-group file share one cache-busting version string. -->
     <script>
     document.addEventListener('DOMContentLoaded', () => {
-        const query = typeof APP_VERSION_QS === 'string' ? APP_VERSION_QS : '';
         // A script that fails to load, or throws while it loads, used to leave a
         // page that looked normal and was half dead (the scripts after it abort
         // one by one). Say so, in plain markup that depends on no app code.
@@ -113,21 +119,40 @@
             bootProblem('error while starting' + where + ': ' + (e && e.message ? e.message : 'unknown'));
         };
         window.addEventListener('error', onBootError);
-        const tags = document.querySelectorAll('script[type="application/x-brutus"]');
-        tags.forEach((tag, i) => {
-            const src = tag.getAttribute('src');
-            const script = document.createElement('script');
-            script.src = src + query;
-            script.async = false;
-            script.onerror = () => bootProblem('could not load ' + src);
-            // Start-up is over once the last script has run (or failed).
-            if (i === tags.length - 1) {
-                const done = () => window.removeEventListener('error', onBootError);
-                script.addEventListener('load', done);
-                script.addEventListener('error', done);
+        const startApp = () => {
+            // Every app script reads APP_VERSION and friends at load time:
+            // without them there is no app to start, only a broken one.
+            if (typeof APP_VERSION_QS !== 'string') {
+                bootProblem('js/core/version.js did not define the version');
+                window.removeEventListener('error', onBootError);
+                return;
             }
-            document.body.appendChild(script);
-        });
+            const tags = document.querySelectorAll('script[type="application/x-brutus"]');
+            tags.forEach((tag, i) => {
+                const src = tag.getAttribute('src');
+                const script = document.createElement('script');
+                script.src = src + APP_VERSION_QS;
+                script.async = false;
+                script.onerror = () => bootProblem('could not load ' + src);
+                // Start-up is over once the last script has run (or failed).
+                if (i === tags.length - 1) {
+                    const done = () => window.removeEventListener('error', onBootError);
+                    script.addEventListener('load', done);
+                    script.addEventListener('error', done);
+                }
+                document.body.appendChild(script);
+            });
+        };
+        // The version itself, never from the cache (a unique query each load).
+        const versionSrc = document.querySelector('script[type="application/x-brutus-version"]').getAttribute('src');
+        const version = document.createElement('script');
+        version.src = versionSrc + '?t=' + Date.now();
+        version.onload = startApp;
+        version.onerror = () => {
+            bootProblem('could not load ' + versionSrc);
+            window.removeEventListener('error', onBootError);
+        };
+        document.body.appendChild(version);
     }, { once: true });
     </script>
     <link href="css/inter-font.css" rel="stylesheet">
@@ -237,7 +262,7 @@
                 <div id="data-tab-content" class="tab-content-panel active" role="tabpanel">
                     <div class="control-group full-width">
                         <h3 class="section-title">Pattern</h3>
-                        <input type="file" id="file-input" class="hidden" accept=".xy,.csv,.txt,.dat,.asc,.prn,.xrdml,.xml,.brml,.ras,.esd,.std,.udf,.uxd,.xra,.gsa,.cif">
+                        <input type="file" id="file-input" class="hidden" accept=".xy,.csv,.txt,.dat,.asc,.prn,.xrdml,.xml,.brml,.ras,.esd,.std,.fxye,.fxy,.udf,.uxd,.xra,.gsa,.cif">
                         <details id="file-meta-acc" class="meta-acc is-empty"><summary id="file-meta-name" title="">No file loaded</summary><div class="sol-body"><dl id="file-meta" class="meta-dl"></dl></div></details>
                     </div>
                     <div class="control-group full-width">
@@ -479,7 +504,7 @@
                     <h2>Working with it</h2>
                     <ol>
                         <li><b>Data</b>: load a pattern, check the radiation and the 2&theta; range.</li>
-                        <li><b>Peaks</b>: adjust the background and peak search until the peak list is clean; Ctrl+click on the plot adds a peak.</li>
+                        <li><b>Peaks</b>: adjust the background and peak search until the peak list is clean; Ctrl+click (Cmd+click on a Mac) on the plot adds a peak.</li>
                         <li><b>Indexing</b>: set the search limits (maximum volume, 2&theta; error), choose the crystal systems and the GPU search parameters, then press <b>Index</b> (Esc or the red button stops the search).</li>
                         <li><b>Solutions</b>: open a solution to see its cell, Niggli cell and space group; the <b>Solution</b> menu refines it, tests its space group, converts it to a sub- or supergroup, explores a space group by hand, or exports a pdCIF.</li>
                     </ol>
@@ -511,7 +536,7 @@
                             <option value="q">Q (&Aring;&#8315;&sup1;)</option>
                         </select>
                     </label>
-                    <label class="chk" title="Where Ctrl+click puts a new peak. Hold Shift while clicking to bypass snapping.">Snap
+                    <label class="chk" title="Where Ctrl+click (Cmd+click on a Mac) puts a new peak. Hold Shift while clicking to bypass snapping.">Snap
                         <select id="snap-mode" class="axis-select">
                             <option value="off" selected>Off</option>
                             <option value="data">Obs</option>
@@ -519,7 +544,7 @@
                         </select>
                     </label>
                     <span class="tool-sep" aria-hidden="true"></span>
-                    <label class="chk" title="A plain click or tap on the plot adds a peak, as Ctrl + click does (for touch screens)"><input id="mode-add-peak" type="checkbox"> Add peak</label>
+                    <label class="chk" title="A plain click or tap on the plot adds a peak, as Ctrl + click (Cmd + click on a Mac) does (for touch screens)"><input id="mode-add-peak" type="checkbox"> Add peak</label>
                     <label class="chk" title="A plain drag moves the view instead of drawing a zoom box, as Alt + drag does"><input id="mode-pan" type="checkbox"> Pan</label>
                     <button type="button" id="reset-view" title="Show the whole 2θ range again (also: right-click on the plot)">Reset view</button>
                     <button type="button" id="save-png">Save PNG</button>
@@ -529,7 +554,7 @@
                             <b>Wheel</b><span>zoom; or drag a box to zoom to it</span>
                             <b>Alt + drag</b><span>pan (or tick Pan)</span>
                             <b>Right-click</b><span>reset the view (or Reset view)</span>
-                            <b>Ctrl + click</b><span>add a peak at the cursor, or tick Add peak (Shift bypasses snapping)</span>
+                            <b>Ctrl/Cmd + click</b><span>add a peak at the cursor, or tick Add peak (Shift bypasses snapping)</span>
                         </span>
                     </span>
                 </div>

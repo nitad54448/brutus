@@ -41,8 +41,14 @@ const formatWithError = (value, error) => {
         const places = Math.abs(value) > 10 ? 3 : 4;
         return value.toFixed(places);
     }
-    const errorMagnitude = Math.floor(Math.log10(error));
-    const firstSigDigit = Math.floor(error / Math.pow(10, errorMagnitude));
+    let errorMagnitude = Math.floor(Math.log10(error));
+    // Division by a power of ten is inexact (0.3 / 0.1 = 2.9999999999999996):
+    // without a tolerance a leading 3 was read as a 2 and the uncertainty got
+    // two digits, "(30)" instead of "(3)".
+    let lead = error / Math.pow(10, errorMagnitude);
+    if (lead >= 10 - 1e-9) { errorMagnitude++; lead /= 10; }
+    else if (lead < 1 - 1e-9) { errorMagnitude--; lead *= 10; }
+    const firstSigDigit = Math.floor(lead + 1e-9);
 
     let decimalPlaces;
     if (firstSigDigit >= 3) {
@@ -57,6 +63,9 @@ const formatWithError = (value, error) => {
     const multiplier = Math.pow(10, decimalPlaces);
     const roundedValue = (Math.round(value * multiplier) / multiplier).toFixed(decimalPlaces);
     const errorInLastDigits = Math.round(error * multiplier);
+    // Below the last printed place (the 8-decimal cap) the uncertainty rounds
+    // to nothing; "(0)" would claim an exact value, so the value stands alone.
+    if (errorInLastDigits === 0) return roundedValue;
     return `${roundedValue}(${errorInLastDigits})`;
 };
 //8 nov, major modif, chunks, needed if parameters changes in TASKS 2 and 3 in StartIndexing
@@ -70,6 +79,9 @@ const formatWithError = (value, error) => {
  * @returns {Generator<Uint32Array, void, void>} A generator that yields a Uint32Array.
  */
 function* createCombinationGenerator(n, k) {
+// C(n, k) = 0 for k > n. Without this the first "combination" held indices
+// past n, and no element ever reached its maximum, so it never ended.
+if (k > n || k < 0) return;
 // 1. Initialize the first combination: [0, 1, 2, ..., k-1]
 // We use Uint32Array because that's what the GPU buffer expects.
 const combo = new Uint32Array(k);

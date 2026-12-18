@@ -17,7 +17,6 @@ if (ui.fileInputLabel) ui.fileInputLabel.addEventListener('click', () => {
 ui.fileInput.addEventListener('change', async (e) => {
     const file = e.target.files[0];
     if (!file) return;
-    const loadToken = ++fileLoadToken;
     // Re-arm the input at once: without this, choosing the SAME file again
     // (after fixing it, or after a failed load) fires no 'change' event.
     e.target.value = '';
@@ -28,6 +27,9 @@ ui.fileInput.addEventListener('change', async (e) => {
         ui.fileInputLabel.classList.add('error');
         return;
     }
+    // Taken after the size check: a file refused at once is not a read, and
+    // must not cancel one still in progress.
+    const loadToken = ++fileLoadToken;
 
     // Read, parse and validate BEFORE touching the session. The chip, the
     // file name and resetSessionState() used to come first, so a file that
@@ -47,6 +49,11 @@ ui.fileInput.addEventListener('change', async (e) => {
             if (brml.scanCount > 1) containerNotes.push(`This .brml holds ${brml.scanCount} scans; the first (${brml.entryName}) was loaded.`);
         } else {
             text = await file.text();
+            // UTF-16 read as UTF-8: its byte-order mark comes out as two
+            // U+FFFD and every other character as NUL. Decode it properly.
+            if (/^\uFFFD\uFFFD/.test(text) && text.includes('\u0000') && typeof file.arrayBuffer === 'function') {
+                text = decodePatternBytes(await file.arrayBuffer());
+            }
         }
     } catch (error) {
         if (loadToken !== fileLoadToken) return;
@@ -56,6 +63,14 @@ ui.fileInput.addEventListener('change', async (e) => {
     }
     // A newer selection or an unload supersedes this asynchronous read.
     if (loadToken !== fileLoadToken) return;
+    // A run started while the file was being read works on the pattern that
+    // was there: installing this one would abort it unasked (the "replace the
+    // session?" question was put before the run existed). Project opening
+    // already drops its load in this case.
+    if (isIndexing) {
+        showStatus(`${file.name} was not loaded: an indexing run started while it was being read. Load it again when the run ends.`, 'error');
+        return;
+    }
     let parsed;
     const _perfParseEnd = perfStart('parseFile');
     try {
@@ -88,7 +103,7 @@ ui.fileInput.addEventListener('change', async (e) => {
 
     let tth_out = [];
     let int_out = [];
-    let stoppedAtIndex = -1;
+    let invalidCount = 0;
     let outOfRangeCount = 0;
     let negativeCount = 0;
 
@@ -96,35 +111,30 @@ ui.fileInput.addEventListener('change', async (e) => {
         const tth = tth_in[i];
         const intensity = int_in[i];
 
-        // Check for non-numeric or infinite values
-        if (!isFinite(tth) || !isFinite(intensity)) {
-            stoppedAtIndex = i;
-            break; // Stop at the very first bad point
-        }
-        
+        // A non-numeric or infinite value is skipped and counted. Reading used
+        // to STOP at the first one, so a single bad entry mid-scan silently cut
+        // off everything after it.
+        if (!Number.isFinite(tth) || !Number.isFinite(intensity)) { invalidCount++; continue; }
+
         // Points outside (0, 180) 2θ are not diffraction angles: a peak found
         // there has no physical d and makes a saved project unopenable.
         if (tth <= 0 || tth >= 180) { outOfRangeCount++; continue; }
 
-        // Only add if it's a valid, finite point (round to 6 decimal places)
+        // 2θ to 6 decimals; intensity to 10 significant figures, not 6
+        // decimals: data in small units (normalised, per monitor count) kept
+        // one or two figures, and below 5e-7 became zero.
         tth_out.push(Number(tth.toFixed(6)));
         if (intensity < 0) negativeCount++;
-        int_out.push(Number(Math.max(0, intensity).toFixed(6))); // Clamp negative intensities to 0
+        int_out.push(Number(Math.max(0, intensity).toPrecision(10))); // Clamp negative intensities to 0
     }
-    
-    const originalCount = tth_in.length;
-    const removedCount = originalCount - tth_out.length - outOfRangeCount;
 
-    // Write a warning if we trimmed any points
-    if (removedCount > 0) {
-        const message = `Info: Data read stopped at first invalid (NaN/Inf) point. ${removedCount} points trimmed.`;
-        console.warn(message, `Stopped at index ${stoppedAtIndex}`);
-        showStatus(message, 'info', 4000);
+    // These go with the reader's notes, shown last: as status messages of
+    // their own they were replaced at once by the wavelength message.
+    if (invalidCount > 0) {
+        notes.push(`${invalidCount} point${invalidCount === 1 ? '' : 's'} with a non-numeric (NaN/Inf) value ${invalidCount === 1 ? 'was' : 'were'} skipped.`);
     }
     if (outOfRangeCount > 0) {
-        const message = `Info: ${outOfRangeCount} points outside 0–180° 2θ were skipped.`;
-        console.warn(message);
-        showStatus(message, 'info', 4000);
+        notes.push(`${outOfRangeCount} point${outOfRangeCount === 1 ? '' : 's'} outside 0–180° 2θ ${outOfRangeCount === 1 ? 'was' : 'were'} skipped.`);
     }
 
     if (tth_out.length === 0) {
@@ -160,8 +170,9 @@ ui.fileInput.addEventListener('change', async (e) => {
     
     // Search backwards from the end
     while (lastNonZeroIndex >= 0) {
-        // Use a small epsilon to treat very small numbers as zero
-        if (int_out[lastNonZeroIndex] > 1e-9) { 
+        // Exactly zero (negatives are already clamped to it): a fixed epsilon
+        // would treat a whole pattern recorded in small units as empty.
+        if (int_out[lastNonZeroIndex] > 0) {
             break; // Found the last real data point
         }
         lastNonZeroIndex--;
@@ -173,15 +184,21 @@ ui.fileInput.addEventListener('change', async (e) => {
         // Trim the arrays by slicing
         tth_out = tth_out.slice(0, lastNonZeroIndex + 1);
         int_out = int_out.slice(0, lastNonZeroIndex + 1);
-        
-        const message = `Info: Auto-trimmed ${trimmedCount} trailing zero-intensity points.`;
-        console.warn(message);
-        showStatus(message, 'info', 4000);
+        notes.push(`${trimmedCount} trailing zero-intensity point${trimmedCount === 1 ? ' was' : 's were'} trimmed.`);
     }
-    
+
     if (tth_out.length === 0) {
          showStatus("Error: No non-zero intensity data found.", "error");
          return;
+    }
+    // A pattern of one or two points cannot be searched for peaks; loading it
+    // would still discard the current session for nothing.
+    const minPoints = BRUTUS_LIMITS.parsers.minPatternPoints;
+    if (tth_out.length < minPoints) {
+        showStatus(`Error: only ${tth_out.length} valid point${tth_out.length === 1 ? '' : 's'} in ${file.name}; ` +
+                   `at least ${minPoints} are needed. Nothing was replaced.`, 'error');
+        ui.fileInputLabel.classList.add('error');
+        return;
     }
 
     // The new pattern is good: only now does it replace the session.

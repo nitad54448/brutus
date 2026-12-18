@@ -381,6 +381,16 @@ sgRunBtn.addEventListener('click', () => {
     if (sgRunning) { sgAbort = true; return; }
     const parent = sgParent;
     if (!parent) { closeSgModal(); return; }
+    // Triclinic has ONE extinction class: P1 and P-1 forbid no reflection, so
+    // there is no hypothesis to compare it with. The scan used to spend a full
+    // refinement on it and report "the only class the data do not contradict",
+    // which reads like a result and is only a tautology.
+    if (parent.system === 'triclinic') {
+        sgSay('Nothing to test: a triclinic cell has a single extinction class (P1 and P-1 forbid no ' +
+              'reflection), and a powder pattern cannot tell the two apart. Choose one with ' +
+              'Solution > Explore Space Group if you need a symbol.', false);
+        return;
+    }
 
     const nIter = readNumberInput(document.getElementById('sg-iterations'), { integer: true });
     const nRes = readNumberInput(document.getElementById('sg-restarts'), { integer: true });
@@ -443,7 +453,11 @@ sgRunBtn.addEventListener('click', () => {
 
     sgRunning = true; sgAbort = false;
     sgRows = []; sgSelectedSig = null; sgSelectedMemberIdx = 0;
-    sgRunBtn.textContent = 'Stop';
+    // Each class is scored synchronously, so a stop request is only seen
+    // between classes; a Monte-Carlo class can take a while. Say so on the
+    // button rather than let it look unresponsive.
+    sgRunBtn.textContent = 'Stop after this class';
+    sgRunBtn.title = 'Stop takes effect between classes: the class being refined finishes first.';
     sgAddBtn.disabled = true;
 
     // Stage 1 gives every class ONE constrained least-squares refit against
@@ -461,10 +475,14 @@ sgRunBtn.addEventListener('click', () => {
         if (!best) return 'Nothing to report.';
         // Every class contradicted by a real reflection: say so plainly rather
         // than dressing the least-bad row up as an answer.
+        // Hard counts are quoted AFTER the impurity allowance (nHardEff), the
+        // number the ranking uses: the raw count named a surviving leader as
+        // carrying "1 hard violation(s)" when the allowance had covered it.
+        const hardOf = (r) => Number.isFinite(r.nHardEff) ? r.nHardEff : (r.hardViolations || 0);
         if (!sgAnySurvivor(ranked)) {
             return `No class survives: every one is contradicted by at least one strong, ` +
                    `unambiguous peak on a line it forbids. The rows are ordered least-bad first ` +
-                   `(${best.label} has ${best.hardViolations}). Check the cell, the 2-theta range, ` +
+                   `(${best.label} has ${hardOf(best)}). Check the cell, the 2-theta range, ` +
                    `or raise the impurity-peak allowance if the pattern really does contain ` +
                    `foreign lines.`;
         }
@@ -506,20 +524,25 @@ sgRunBtn.addEventListener('click', () => {
                    ` The absences in this pattern cannot separate them.`;
         }
         // sgMargin() returns Infinity when the tier has a single member, which
-        // used to print as "ahead of the runner-up by Infinity nats (1.1e+13:1)".
+        // used to print as "ahead of the runner-up by Infinity nats (1.1e+13:1)",
+        // and null when that single member is only the one class refined this
+        // far (other classes survive at stage 1, e.g. with Refine top = 1).
         const marginTxt = isFinite(margin)
             ? `ahead of the runner-up by ${margin.toFixed(1)} nats ` +
               `(${Math.exp(Math.min(30, margin)).toPrecision(2)}:1)`
-            : `the only class the data do not contradict`;
+            : margin === null
+                ? `the only class refined this far, so no margin can be stated (raise "Refine top" to compare it with others)`
+                : `the only class the data do not contradict`;
         return `Best: ${lead.label} - ${marginTxt}, ` +
                `${lead.nClean}/${lead.nInformative} forbidden lines clean, ` +
-               `${lead.hardViolations} hard violation(s).` + pTxt +
+               `${hardOf(lead)} hard violation(s).` + pTxt +
                ` Select a row and press "Add as solution" to keep its refined cell.`;
     };
 
     const finish = (note) => {
         sgRunning = false;
         sgRunBtn.textContent = 'Run scan';
+        sgRunBtn.removeAttribute('title');
         sgRunBtn.disabled = false;
         sgRenderRows(inp.imp);
         sgSay(note || noteFor(sgRows), false);

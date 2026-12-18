@@ -65,7 +65,9 @@ Chart.register({ id: 'legendMargin', beforeInit(chart) { const originalFit = cha
 //  rewrites every x value in every dataset, and switching the ordinate
 //  rewrites the y bounds, so mutating in place would leave stale geometry.
 const initializeChart = () => {
-    if (xrdChart) xrdChart.destroy();
+    // Dropped as well as destroyed: with no data to draw this returns before
+    // making a new one, and every `if (xrdChart)` guard would pass on a dead chart.
+    if (xrdChart) { xrdChart.destroy(); xrdChart = null; }
     if (!workingExperimentalData || !workingExperimentalData.tth.length) return;
 
     const experimentalPoints = buildExperimentalPoints();

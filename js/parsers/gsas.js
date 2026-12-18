@@ -41,10 +41,13 @@
             .find(t => ['STD', 'ESD', 'ALT', 'FXY', 'FXYE'].includes(t)) || 'STD';
         if (type === 'ALT') throw new Error("GSAS Parse Error: ALT (compressed) records are not supported.");
 
+        // The first "wavelength <value>" of the title / header lines. Searching
+        // the whole file let a comment after the data (or in a later bank)
+        // replace the header's value.
         let wavelength = null;
-        for (const l of lines) {
+        for (const l of lines.slice(0, bankAt)) {
             const m = /wavelength\s+([0-9.]+)/i.exec(l);
-            if (m && isFinite(parseFloat(m[1]))) wavelength = parseFloat(m[1]);
+            if (m && isFinite(parseFloat(m[1]))) { wavelength = parseFloat(m[1]); break; }
         }
 
         // Records: everything after the BANK line up to the next BANK, minus

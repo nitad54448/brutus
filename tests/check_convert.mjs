@@ -25,14 +25,30 @@ vm.runInContext(read('js/convert/sg_convert.js'), context);
     assert.ok(flat && i0 > 0 && i1 > i0, 'convertFlat and convertReducedBasis found in js/dialogs/convert.js');
     vm.runInContext(flat[0] + dialog.slice(i0, i1) + '\nglobalThis.__reduce = convertReducedBasis; globalThis.__prim = primitiveTransformByCentering;', context);
 }
+{
+    // The "from" filter and the lattice flag of a converted cell, from the
+    // dialog's own source, run against a stand-in for its state.
+    const dialog = read('js/dialogs/convert.js');
+    const pick = (start, end) => { const i0 = dialog.indexOf(start), i1 = dialog.indexOf(end, i0); assert.ok(i0 >= 0 && i1 > i0, `${start} found in js/dialogs/convert.js`); return dialog.slice(i0, i1); };
+    vm.runInContext(pick('const CONVERT_SYSTEMS', 'const CENTRING_MULTIPLICITY') +
+        pick('const convertClassify', 'const convertCellText') +
+        pick('const convertCompatible', 'function openConvertDialog') +
+        pick('function convertLatticeFor', 'function convertApply') +
+        '\nvar convertState = { sol: null }, manualSG = { entries: [] };' +
+        '\nglobalThis.__compatible = (sol, entries) => { convertState.sol = sol; manualSG.entries = entries; return convertCompatible(); };' +
+        '\nglobalThis.__latticeFor = convertLatticeFor; globalThis.__classify = convertClassify;', context);
+}
 const SG = context.SGConvert, Subgroups = context.Subgroups, reduceBasis = context.__reduce;
+const LIMITS = vm.runInContext('BRUTUS_LIMITS', context);
 const db = JSON.parse(read('sg_ops.json'));
 const opsOf = s => { const den = Number(s.t_den) || 12; return s.ops.map(o => ({ r: db.rotations[o[0]].slice(), t: [o[1] / den, o[2] / den, o[3] / den] })); };
 const setting = id => { for (const g of Object.values(db.space_groups)) for (const s of g.settings) if (s.setting_id === id) return s; throw Error('no setting ' + id); };
 const entries = Object.values(db.space_groups).flatMap(group => group.settings.map(s => ({ group, setting: s })));
 const flat = m => [m[0][0], m[0][1], m[0][2], m[1][0], m[1][1], m[1][2], m[2][0], m[2][1], m[2][2]];
 const MULTIPLICITY = { P: 1, A: 2, B: 2, C: 2, I: 2, F: 4, R: 3 };
-// The dialog's matrix lists: the unimodular candidates, and those times a centring matrix.
+// The dialog's matrix lists: the unimodular candidates, and the first
+// conversion.matrixCandidates of them times a centring matrix -- the same cut
+// convertMatrixList() makes, so the test names what the dialog can name.
 const centring = [];
 for (const letter of ['A', 'B', 'C', 'I', 'F', 'R']) {
     const prim = flat(context.__prim[letter]);
@@ -41,7 +57,7 @@ for (const letter of ['A', 'B', 'C', 'I', 'F', 'R']) {
 const lists = new Map();
 const matrixList = (extra) => {
     const key = JSON.stringify(extra);
-    if (!lists.has(key)) { const U = SG.candidates(), list = U.slice(); for (const K of extra) for (const u of U) list.push(SG.mul3(u, K)); lists.set(key, list); }
+    if (!lists.has(key)) { const U = SG.candidates(), list = U.slice(); for (const K of extra) for (const u of U.slice(0, LIMITS.conversion.matrixCandidates)) list.push(SG.mul3(u, K)); lists.set(key, list); }
     return lists.get(key);
 };
 const det = m => m[0] * (m[4] * m[8] - m[5] * m[7]) - m[1] * (m[3] * m[8] - m[5] * m[6]) + m[2] * (m[3] * m[7] - m[4] * m[6]);
@@ -72,6 +88,8 @@ function nameSubgroups(settingId, cell) {
                 const P = SG.mul3(basis.B, hit.P);
                 row.name = `${T.group.number} ${T.setting.hm || T.setting.symbol}`;
                 row.number = T.group.number;
+                row.entry = T;
+                row.P = P;
                 row.volumeRatio = Math.abs(det(P));
                 break;
             }
@@ -129,4 +147,34 @@ test('the fingerprint is the same for every setting of a group and differs betwe
     assert.equal(sig('014_01'), sig('014_02'));           // P2_1/c, P2_1/n
     assert.notEqual(sig('016_01'), sig('019_01'));        // P222, P2_12_12_1
     assert.notEqual(sig('016_01'), sig('017_01'));        // P222, P222_1
+});
+
+test('an R subgroup in hexagonal axes keeps the R lattice flag; a decentring does not', () => {
+    const cell = { a: 4.759, b: 4.759, c: 12.991, alpha: 90, beta: 90, gamma: 120 };
+    const rows = nameSubgroups('167_01', cell);
+    const flagOf = row => { const system = context.__classify(SG.transformCell(cell, row.P)); return { system, lattice: context.__latticeFor(system, row.entry) }; };
+    // R-3, R32, R3c keep the parent cell and are R cells; so is the index-4 R-3c.
+    for (const number of [148, 155, 161, 167]) {
+        const row = rows.find(r => r.number === number);
+        assert.ok(row, `subgroup ${number} named`);
+        assert.deepEqual(flagOf(row), { system: 'hexagonal', lattice: 'R' }, `${row.name}`);
+    }
+    // P-3c1 (the decentring) and C2/c are primitive.
+    assert.equal(flagOf(rows.find(r => r.number === 165)).lattice, null);
+    assert.equal(flagOf(rows.find(r => r.number === 15)).lattice, null);
+    // A rhombohedral-axes setting is a primitive cell, and only hexagonal cells carry the flag.
+    assert.equal(context.__latticeFor('hexagonal', { setting: setting('166_02') }), null);
+    assert.equal(context.__latticeFor('triclinic', { setting: setting('166_01') }), null);
+});
+
+test('the "from" picker offers only settings in the axes this program produces', () => {
+    const offered = system => context.__compatible({ system }, entries).map(e => e.setting);
+    const mono = offered('monoclinic');
+    assert.ok(mono.length > 0 && mono.every(s => s.hall.includes('2y')), 'monoclinic: b-unique only');
+    assert.ok(!mono.some(s => s.hall.trim() === '-P 2'), 'P112/m (c-unique) is not offered');
+    assert.ok(mono.some(s => s.setting_id === '010_01'), 'P12/m1 is offered');
+    const hex = offered('hexagonal');
+    assert.ok(hex.some(s => s.setting_id === '166_01'), 'R-3m in hexagonal axes is offered');
+    assert.ok(!hex.some(s => s.hall.includes('3*')), 'no rhombohedral-axes setting is offered');
+    assert.equal(offered('orthorhombic').length, entries.filter(e => e.group.crystal_system === 'orthorhombic').length);
 });

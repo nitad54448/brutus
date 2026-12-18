@@ -18,6 +18,10 @@ class WebGPUEngine {
 
         this._moduleCache = new Map();   // url -> GPUShaderModule
         this._pipelineCache = new Map(); // `${url}::${entryPoint}` -> GPUComputePipeline
+        // `${url}::${entryPoint}` -> {x,y,z} declared by that kernel, or null.
+        // Keyed like the pipelines, so a run reads the geometry of ITS kernel
+        // and not whichever one createPipeline was last called for.
+        this._workgroupSizeCache = new Map();
         this._currentShaderUrl = null;   // set by loadShader, read by createPipeline
         this.pipelineWorkgroupSize = null; // {x,y,z} declared by the current pipeline's kernel, or null
 
@@ -75,6 +79,7 @@ class WebGPUEngine {
             this.deviceLost = true;
             this._moduleCache.clear();
             this._pipelineCache.clear();
+            this._workgroupSizeCache.clear();
             this.bindGroupLayout = null;
             this.shaderModule = null;
             this.pipeline = null;
@@ -99,6 +104,7 @@ class WebGPUEngine {
         this.destroyed = true;
         this._moduleCache.clear();
         this._pipelineCache.clear();
+        this._workgroupSizeCache.clear();
         this.bindGroupLayout = null;
         this.shaderModule = null;
         this.pipeline = null;
@@ -122,6 +128,13 @@ class WebGPUEngine {
     // The WGSL never changes at runtime, so both the network fetch and the
     // compile are cached. Previously every indexing run re-fetched and
     // re-compiled the shader before dispatching any work.
+    //
+    // Returns the module. Everything after this reads the module and the WGSL
+    // source BY URL (see createPipeline), not from this.shaderModule: a run
+    // stopped while its first loadShader was still fetching used to resume
+    // later and set this.shaderModule under the NEXT run, which then built its
+    // pipeline from the wrong shader. this.shaderModule / _currentShaderUrl are
+    // still set, for callers that pass no url to createPipeline.
     async loadShader(url) {
         this._currentShaderUrl = url;
 
@@ -129,7 +142,7 @@ class WebGPUEngine {
         const cachedModule = this._moduleCache.get(url);
         if (cachedModule) {
             this.shaderModule = cachedModule;
-            return;
+            return cachedModule;
         }
 
         // Cache the in-flight promise, not just the result, so two concurrent
@@ -174,7 +187,10 @@ class WebGPUEngine {
             }
         }
         this._moduleCache.set(url, module);
-        this.shaderModule = module;
+        // Only the LATEST loadShader call names the current shader. An older
+        // call that finishes late (a stopped run) must not take it back.
+        if (this._currentShaderUrl === url) this.shaderModule = module;
+        return module;
     }
 
     // Reads the @workgroup_size that WGSL `src` declares for `entryPoint`,
@@ -237,21 +253,32 @@ class WebGPUEngine {
     // (bad entry point, layout mismatch, resource limits), where the sync form
     // hands back an invalid pipeline and the failure only surfaces later as a
     // console-only validation error. Callers must await it.
-    async createPipeline(entryPoint = "main") {
+    //
+    // `url` names the shader explicitly (js/indexing/run.js passes it); the
+    // module and the WGSL source are then looked up by url, so a stale run
+    // finishing its own loadShader late cannot swap the module underneath.
+    // Without a url, the last loadShader's shader is used, as before.
+    async createPipeline(entryPoint = "main", url = this._currentShaderUrl) {
+        const cacheKey = `${url}::${entryPoint}`;
         // Record what the kernel declares, for the dispatch-geometry check in
         // _runSolver. One regex pass over the WGSL; runs on cache hits too.
-        this.pipelineWorkgroupSize = WebGPUEngine.parseWorkgroupSize(
-            WebGPUEngine._shaderSourceCache.get(this._currentShaderUrl), entryPoint);
+        const workgroupSize = WebGPUEngine.parseWorkgroupSize(
+            WebGPUEngine._shaderSourceCache.get(url), entryPoint);
+        this._workgroupSizeCache.set(cacheKey, workgroupSize);
+        this.pipelineWorkgroupSize = workgroupSize;
 
         // Reuse a previously-built pipeline for this (shader, entryPoint) pair.
         // Pipeline compilation is one of the most expensive WebGPU calls, and
         // both the shader url and entry point are fixed per crystal system.
-        const cacheKey = `${this._currentShaderUrl}::${entryPoint}`;
         const cachedPipeline = this._pipelineCache.get(cacheKey);
         if (cachedPipeline) {
             this.pipeline = cachedPipeline;
-            return this.pipeline;
+            return cachedPipeline;
         }
+
+        const module = this._moduleCache.get(url) ||
+            (url === this._currentShaderUrl ? this.shaderModule : null);
+        if (!module) throw new Error(`Shader ${url} is not loaded; call loadShader first.`);
 
         this.createBindGroupLayout(); // Ensure layout exists
 
@@ -261,22 +288,24 @@ class WebGPUEngine {
         const descriptor = {
             layout: pipelineLayout, // Use explicit layout instead of 'auto'
             compute: {
-                module: this.shaderModule,
+                module,
                 entryPoint: entryPoint,
             },
         };
 
+        let pipeline;
         if (typeof this.device.createComputePipelineAsync === 'function') {
             try {
-                this.pipeline = await this.device.createComputePipelineAsync(descriptor);
+                pipeline = await this.device.createComputePipelineAsync(descriptor);
             } catch (err) {
                 throw new Error(`Compute pipeline '${entryPoint}' could not be created: ${err.message || err}`);
             }
         } else {
-            this.pipeline = this.device.createComputePipeline(descriptor);
+            pipeline = this.device.createComputePipeline(descriptor);
         }
-        this._pipelineCache.set(cacheKey, this.pipeline);
-        return this.pipeline;
+        this._pipelineCache.set(cacheKey, pipeline);
+        this.pipeline = pipeline;
+        return pipeline;
     }
 
     // 5. Helper to create a buffer and write data to it
@@ -387,6 +416,26 @@ class WebGPUEngine {
         });
     }
 
+    // Host-side check of one cell read back from the GPU. It used to test only
+    // `a`, so a NaN or out-of-range b, c or angle reached CPU refinement. The
+    // fields a system does not have (b and c for cubic, the angles below
+    // triclinic) are absent and skipped; every field present must be finite,
+    // the axes inside [minAxis, maxAxis] and the angles strictly in (0, 180).
+    static cellPassesPrefilter(cell, minAxis, maxAxis) {
+        if (!cell) return false;
+        for (const key of ['a', 'b', 'c']) {
+            if (key !== 'a' && cell[key] === undefined) continue;
+            const v = cell[key];
+            if (!(v >= minAxis && v <= maxAxis)) return false;
+        }
+        for (const key of ['alpha', 'beta', 'gamma']) {
+            if (cell[key] === undefined) continue;
+            const v = cell[key];
+            if (!(v > 0 && v < 180)) return false;
+        }
+        return true;
+    }
+
     // How often to yield. Yielding on every chunk is wasteful when chunks are
     // short; ~16 ms is one display frame, which is as often as a repaint can
     // possibly matter.
@@ -488,14 +537,22 @@ class WebGPUEngine {
     async _runSolver(cfg, qObsArray, hklBasisArray, peakCombos, hklCombos, qTolerancesArray,
                      progressCallback, stopSignal, baseParams, onIntermediateResults = null) {
         if (this.deviceLost) throw new Error("WebGPU device was lost; reload the page to restart the GPU engine.");
-        if (!this.pipeline) throw new Error("Pipeline not created.");
+        // The kernel this run asked for, by (shader url, entry point), when the
+        // caller names it -- js/indexing/run.js does, through baseParams like
+        // hklPacking. this.pipeline is only "the last one created", which a
+        // stopped run's late createPipeline could still overwrite between the
+        // next run's createPipeline and this call.
+        const pipelineKey = (baseParams && baseParams.shaderUrl && baseParams.entryPoint)
+            ? `${baseParams.shaderUrl}::${baseParams.entryPoint}` : null;
+        const pipeline = pipelineKey ? this._pipelineCache.get(pipelineKey) : this.pipeline;
+        if (!pipeline) throw new Error("Pipeline not created.");
 
         // The dispatch arithmetic below (workgroupsX, hklsPerChunk) assumes the
         // kernel's @workgroup_size is cfg.workgroupX x cfg.workgroupY. If a .wgsl
         // file and this one ever disagree -- an edit to one but not the other, or
         // a stale cached shader after a deploy -- part of the search space is
         // silently never dispatched. Refuse to run instead.
-        const wg = this.pipelineWorkgroupSize;
+        const wg = pipelineKey ? this._workgroupSizeCache.get(pipelineKey) : this.pipelineWorkgroupSize;
         if (wg && (wg.x !== cfg.workgroupX || wg.y !== cfg.workgroupY || wg.z !== 1)) {
             throw new Error(
                 `${cfg.systemName}: the shader declares @workgroup_size(${wg.x}, ${wg.y}, ${wg.z}) ` +
@@ -503,7 +560,6 @@ class WebGPUEngine {
                 `The two files are out of sync -- hard-reload, or bump ?v= in index.html.`);
         }
 
-        const pipeline = this.pipeline;
         const K_VALUE = cfg.K;
 
         // Packing invariants. hkl_basis now holds PRECOMPUTED hkl products, not
@@ -601,6 +657,18 @@ class WebGPUEngine {
                 `${cfg.systemName}: ${numPeakCombos.toLocaleString('en-US')} peak combinations need ` +
                 `${workgroupsX.toLocaleString('en-US')} workgroups in X, over this device's limit of ` +
                 `${maxWgPerDim.toLocaleString('en-US')}. Lower "Peaks to Combine".`);
+        }
+        // The shaders compute z_offset + global_id.y in u32, and the last chunk
+        // reaches up to totalHklCombos + hklsPerChunk - 1. The binomial check
+        // above only bounds C(n, K) itself; past 2^32 - 1 this sum wraps to a
+        // small index and the padding threads re-search the start of the list.
+        // Unreachable with today's caps (the smallest margin is ~3.2M against
+        // at most 131,064 per chunk), so this only guards future limits.
+        if (totalHklCombos + hklsPerChunk - 1 > 0xFFFFFFFF) {
+            throw new Error(
+                `${cfg.systemName}: ${totalHklCombos.toLocaleString('en-US')} HKL combinations plus a ` +
+                `${hklsPerChunk.toLocaleString('en-US')}-wide chunk overflow the shaders' 32-bit index. ` +
+                `Reduce the HKL basis.`);
         }
         const totalChunks = Math.ceil(totalHklCombos / hklsPerChunk);
 
@@ -893,8 +961,8 @@ class WebGPUEngine {
                         // Fast pre-filter on physically reasonable axis lengths.
                         // Reads the same min_axis/max_axis the shaders now get via
                         // config.f_params2, rather than a third hard-coded copy of
-                        // 2.0 / 50.0.
-                        if (cellObj && cellObj.a >= minAxis && cellObj.a <= maxAxis) {
+                        // 2.0 / 50.0. Every field, not just `a`.
+                        if (WebGPUEngine.cellPassesPrefilter(cellObj, minAxis, maxAxis)) {
                             newBatch.push(cellObj);
                         }
                     }

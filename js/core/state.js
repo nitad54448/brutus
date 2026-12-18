@@ -54,9 +54,18 @@ let indexingRunToken = 0;
 let indexingFailures = [];
 const recordIndexingFailure = (message, token) => {
     if (token !== indexingRunToken) return;
-    if (!indexingFailures.includes(message)) indexingFailures.push(message);
+    // Said once: a failure repeated by every worker batch used to replace the
+    // status message and add a Log line each time.
+    if (indexingFailures.includes(message)) return;
+    indexingFailures.push(message);
     showStatus(`Search incomplete: ${message}`, 'error', 10000);
 };
+// Whether the run now ending got as far as searching. startIndexing() sets it
+// false as it locks the UI and true once the search begins; a Start that gives
+// up before (too few peaks, nothing runnable, Stop during device start-up) is
+// not a run, and recordWorkspaceRun() must not add it to History. null: no run
+// has started in this page (a direct call records as before).
+let indexingSearchStarted = null;
 let sortState = { column: 'm20', direction: 'desc' };
 // One writer for the sort: the state AND the selector that shows it. Resetting
 // only the state left the selector saying "Volume" over an M(20)-ordered list.

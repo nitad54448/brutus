@@ -37,10 +37,15 @@ const BRUTUS_LIMITS = (() => {
             ledgerMax: 20000, ledgerTrim: 15000, flushSize: 64,
             maxErrorsPerBatch: 5, heartbeatMs: 2000, stallMs: 30000, pollMs: 250 },
         workspace: { logEntries: 1000, historyWarnBytes: 100 * 1024 * 1024,
-            projectWarnBytes: 10 * 1024 * 1024, reportPageWarn: 100, fileMaxMB: 50 },
+            projectWarnBytes: 10 * 1024 * 1024, reportPageWarn: 100, fileMaxMB: 50,
+            // A project is read as one string; V8 caps strings at about 512 M characters.
+            projectMaxMB: 500 },
         peak: { minThreshold: 0.1, maxThreshold: 20, initialThreshold: 2, logIntensityFloor: 0.1, ka2Terms: 8,
             positionToleranceFloor: 0.02, positionToleranceCeiling: 0.10,
             snapWindowDeg: 0.35, wavelengthMatchTolerance: 3e-4,
+            // Peak-finder duplicate merge on fine-step scans: below this step the
+            // merge window is also held to this many steps (peak-finder.js).
+            mergeFineStepDeg: 0.009, mergeStepMultiple: 3,
             ka2RatioMaxFactor: 1.7, ka2RatioMinFactor: 0.35 },
         absences: { maxViolations: 2, impurityFraction: 0.1, lowIntensityFraction: 0.05, localWindowDeg: 15,
             listCap: 40, listCeiling: 150, ambiguityMargin: 2,
@@ -67,7 +72,10 @@ const BRUTUS_LIMITS = (() => {
             formatSniffChars: 500, genericWarningMinPoints: 10,
             minTypicalStepDeg: 1e-4, maxTypicalStepDeg: 0.2, positiveFraction: 0.5,
             descendingFraction: 0.8, suspiciousFraction: 0.2,
-            minHeaderWavelength: 0.1, maxHeaderWavelength: 5 },
+            minHeaderWavelength: 0.1, maxHeaderWavelength: 5,
+            // Fewest valid points a loaded pattern may have; below it the file
+            // is refused before it replaces the session.
+            minPatternPoints: 3 },
         conversion: { axisRelativeTolerance: 0.004, angleToleranceDeg: 0.12,
             matrixCandidates: 3480, namingTimeMs: 30000, maxMisfit: 0.03, resultLimit: 8 },
         dialogs: { sgMinPeaks: 6, sgStageChunk: 4, sgShortlistExtra: 4 },

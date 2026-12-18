@@ -15,9 +15,16 @@ document.getElementById('ctx-report').addEventListener('click', () => {
 //main report function, on peut optimiser...
 // Above this many pages the user is asked before the report is saved.
 const REPORT_PAGE_WARN = BRUTUS_LIMITS.workspace.reportPageWarn;
+// One report at a time. The header button, the Solution menu and the report
+// button all reach generatePDFReport, and only the last is disabled meanwhile.
+let pdfReportBusy = false;
 const generatePDFReport = async (singleSolution = null) => {
-const solutionsToReport = singleSolution ? [singleSolution] : displayedSolutions;    
+const solutionsToReport = singleSolution ? [singleSolution] : displayedSolutions;
 
+if (pdfReportBusy) {
+    showStatus('A report is already being generated.', 'info', 3000);
+    return;
+}
 if (displayedSolutions.length === 0) {
     showStatus("No solutions found to generate a report.", 'info');
     return;
@@ -36,25 +43,38 @@ if (reportPeaks.length === 0) {
 if (spaceGroupData) {
     solutionsToReport.forEach(sol => {
         if (!sol.analysis) {
-            sol.analysis = analyzeSystematicAbsences(
-                sol,
-                reportPeaks,
-                spaceGroupData,
-                getWavelength(),
-                getTthError(),
-                tthMaxVal,
-                getImpurityPeaks(),
-                tthMinVal
-            );
+            // The analysis can throw. Outside the try below that rejected
+            // this async function: no report, and not a word on screen. A
+            // solution without one is reported without it (see the
+            // `else` of `if (sol.analysis)` further down).
+            try {
+                sol.analysis = analyzeSystematicAbsences(
+                    sol,
+                    reportPeaks,
+                    spaceGroupData,
+                    getWavelength(),
+                    getTthError(),
+                    tthMaxVal,
+                    getImpurityPeaks(),
+                    tthMinVal
+                );
+            } catch (err) {
+                console.warn('Absence analysis failed for the report:', err);
+                sol.analysis = null;
+            }
         }
     });
 }
 
+pdfReportBusy = true;
 ui.reportButton.textContent = 'Generating...';
 ui.reportButton.disabled = true;
 document.body.style.cursor = 'wait';
 
 try {
+    // One frame, so the label and the wait cursor are painted: everything
+    // below runs without yielding.
+    await new Promise(resolve => setTimeout(resolve, 0));
     const { jsPDF } = window.jspdf;
     // The standard PDF fonts are WinAnsi (cp1252). ONE character outside it
     // switches jsPDF to a two-byte encoding for the whole string, which the
@@ -109,11 +129,22 @@ try {
     const now = new Date();
     const timestamp = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')} ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}:${String(now.getSeconds()).padStart(2, '0')}`;
     const versionInfo = APP_VERSION_LABEL;
-    const programURL = window.location.href;
-        
+    // Where the program ran, without what identifies the user's machine: a
+    // copy opened from disk wrote its whole local path, user name included,
+    // into a report meant to be passed on. Query and fragment are left out.
+    const loc = window.location || {};
+    const programURL = loc.protocol === 'file:' ? '(local copy)' : `${loc.origin || ''}${loc.pathname || ''}`;
+    // A long URL or file name is wrapped, not run off the right edge.
+    const headerValue = (text) => {
+        doc.setFont(FONT.DATA, 'normal').setFontSize(SIZE.BODY);
+        const lines = doc.splitTextToSize(String(text), pdfWidth - 2 * margin - 25);
+        lines.forEach((line, i) => doc.text(line, margin + 25, yPos + i * 4));
+        yPos += 4 * Math.max(0, lines.length - 1);
+    };
+
     doc.setFont(FONT.TITLE, 'bold').setFontSize(SIZE.TITLE).text('Brutus - Powder Indexing Report', pdfWidth / 2, yPos, { align: 'center' });
     yPos += 10;
-        
+
     doc.setFont(FONT.LABEL, 'normal').setFontSize(SIZE.BODY);
     doc.text(`Generated:`, margin, yPos);
     doc.setFont(FONT.DATA, 'normal').text(timestamp, margin + 25, yPos);
@@ -121,7 +152,7 @@ try {
 
     doc.setFont(FONT.LABEL, 'normal').setFontSize(SIZE.BODY);
     doc.text(`URL:`, margin, yPos);
-    doc.setFont(FONT.DATA, 'normal').text(programURL, margin + 25, yPos);
+    headerValue(programURL);
     yPos += 5;
 
     doc.setFont(FONT.LABEL, 'normal').setFontSize(SIZE.BODY);
@@ -133,7 +164,7 @@ try {
     // Read the variable, not the DOM. The filename now lives in a chip with
     // sibling nodes (size, clear button), so textContent would drag "248 KB"
     // into the report's Data file line.
-    doc.setFont(FONT.DATA, 'normal').text(loadedFileName || '', margin + 25, yPos);
+    headerValue(loadedFileName || '');
     yPos += 10;
       
     // Temporarily restyle the chart for print/report visibility: dark high-contrast
@@ -162,9 +193,16 @@ try {
         yTickFont: { ...(xrdChart.options.scales.y.ticks.font || {}) },
         yTickColor: xrdChart.options.scales.y.ticks.color,
         yGridColor: xrdChart.options.scales.y.grid.color,
+        // On-screen aids drawn by plugins (js/chart/chart.js): the amber band
+        // of the selected table row and the dashed snap guide. They used to
+        // be printed into the report figure.
+        selectedPeakTth: xrdChart.$selectedPeakTth,
+        snapTth: xrdChart.$snapTth,
     };
     let imgData;
     try {
+        xrdChart.$selectedPeakTth = undefined;
+        xrdChart.$snapTth = undefined;
         ds[0].borderColor = '#111827';
         ds[0].pointBackgroundColor = '#111827';
         ds[0].borderWidth = 1.4;
@@ -212,6 +250,8 @@ try {
         xrdChart.options.scales.y.ticks.font = savedStyles.yTickFont;
         xrdChart.options.scales.y.ticks.color = savedStyles.yTickColor;
         xrdChart.options.scales.y.grid.color = savedStyles.yGridColor;
+        xrdChart.$selectedPeakTth = savedStyles.selectedPeakTth;
+        xrdChart.$snapTth = savedStyles.snapTth;
         xrdChart.update('none');
     }
     const imgProps = doc.getImageProperties(imgData);
@@ -293,7 +333,15 @@ try {
         if (differs(runParameters.impurityPeaks, currentParameters.impurityPeaks, 0)) changedSinceRun.push(`impurity peaks (now ${currentParameters.impurityPeaks})`);
         if (differs(runParameters.maxVolume, currentParameters.maxVolume, 1e-9)) changedSinceRun.push(`max volume (now ${currentParameters.maxVolume})`);
         if (runParameters.refineZero !== currentParameters.refineZero) changedSinceRun.push(`refine zero (now ${currentParameters.refineZero ? 'on' : 'off'})`);
+        if (runParameters.ka2Stripped !== undefined && runParameters.ka2Stripped !== currentParameters.ka2Stripped) {
+            changedSinceRun.push(`Ka2 stripping (now ${currentParameters.ka2Stripped == null ? 'not applicable' : currentParameters.ka2Stripped ? 'on' : 'off'})`);
+        }
         if (Number.isFinite(runParameters.peaksPicked) && runParameters.peaksPicked !== pickedPeaks.length) changedSinceRun.push(`peak list (${runParameters.peaksPicked} peaks then, ${pickedPeaks.length} now)`);
+        // The same count is not the same list: a moved, replaced or re-flagged
+        // peak shows only in the fingerprint (js/peaks/peak-table.js). Runs
+        // recorded before it was kept have none, and are not second-guessed.
+        else if (typeof runParameters.peakList === 'string' && typeof peakListFingerprint === 'function' &&
+                 runParameters.peakList !== peakListFingerprint()) changedSinceRun.push('peak list (positions or Ka2 flags edited)');
     }
     // The GPU search settings the last run used (captured when it started),
     // on rows of their own. They used to be printed only in the summary line.
@@ -370,16 +418,27 @@ try {
     }
     if (hasSystemRows || lastRunTotals) yPos += 4;
           
-    doc.setFont(FONT.LABEL, 'bold').setFontSize(SIZE.TABLE_HEADER);
-    doc.text('Sys', margin, yPos);
-    const first_sol_n_20 = (displayedSolutions.length > 0 && displayedSolutions[0].n_20) ? displayedSolutions[0].n_20 : Math.min(20, reportPeaks.length);
-    doc.text(`M(${first_sol_n_20})`, margin + 15, yPos);
-    doc.text(`F(${first_sol_n_20})`, margin + 30, yPos);
-    doc.text('Volume(A^3)', margin + 45, yPos);
-    doc.text('Parameters', margin + 75, yPos);
-    yPos += 5;
-
-    doc.setFont(FONT.DATA, 'normal').setFontSize(SIZE.TABLE_BODY);
+    // The first REPORTED solution: a single-solution report used to label the
+    // columns with the n of whichever solution headed the list on screen.
+    const first_sol_n_20 = (solutionsToReport.length > 0 && solutionsToReport[0].n_20) ? solutionsToReport[0].n_20 : Math.min(20, reportPeaks.length);
+    // Also repeated at the top of a new page.
+    const summaryHeader = () => {
+        doc.setFont(FONT.LABEL, 'bold').setFontSize(SIZE.TABLE_HEADER);
+        doc.text('Sys', margin, yPos);
+        doc.text(`M(${first_sol_n_20})`, margin + 15, yPos);
+        doc.text(`F(${first_sol_n_20})`, margin + 30, yPos);
+        doc.text('Volume(A^3)', margin + 45, yPos);
+        doc.text('Parameters', margin + 75, yPos);
+        yPos += 5;
+        doc.setFont(FONT.DATA, 'normal').setFontSize(SIZE.TABLE_BODY);
+    };
+    summaryHeader();
+    // The volume with its standard uncertainty (sol.errors.s_V, A^3) when the
+    // refinement gave one, written like the cell edges; otherwise as before.
+    const volumeText = (sol) => {
+        const sV = sol.errors ? sol.errors.s_V : undefined;
+        return (Number.isFinite(sV) && sV > 0) ? formatWithError(sol.volume, sV) : sol.volume.toFixed(2);
+    };
     // Same lattice as another listed cell, both kept by the final sieve (the
     // lower-symmetry one fits more than twice as well): [=xxxx] names the other.
     const pairMark = (sol) => {
@@ -396,11 +455,15 @@ try {
         } else doc.text(text + mark, margin + 75, yPos);
     };
     solutionsToReport.forEach(sol => {
-        if (yPos > 280) { doc.addPage(); yPos = 20; }
         let paramStr = '';
         const p = sol.errors || {};
         const mark = pairMark(sol);
         if (mark) anyPairMark = true;
+        // Room for the whole entry: a triclinic one takes two lines, and the
+        // pair mark may need one more. Checking for one line put the last of
+        // them into the bottom margin.
+        const entryHeight = (sol.system === 'triclinic' ? 10 : 5) + (mark ? 4 : 0);
+        if (yPos + entryHeight > 285) { doc.addPage(); yPos = 20; summaryHeader(); }
         switch (sol.system) {
              case 'cubic': paramStr = `a=${formatWithError(sol.a, p.s_a)}`; break;
              case 'tetragonal': paramStr = `a=${formatWithError(sol.a, p.s_a)}, c=${formatWithError(sol.c, p.s_c)}`; break;
@@ -412,7 +475,7 @@ try {
                 doc.text(sol.system.substring(0,4) + (sol.lattice === 'R' ? ' R' : ''), margin, yPos);
                 doc.text(sol.m20.toFixed(2), margin + 15, yPos);
                 doc.text((sol.fN_20 || 0).toFixed(2), margin + 30, yPos);
-                doc.text(sol.volume.toFixed(2), margin + 45, yPos);
+                doc.text(volumeText(sol), margin + 45, yPos);
                 doc.text(paramStr, margin + 75, yPos);
                 yPos += 5; 
                 paramStr = `al=${formatWithError(sol.alpha, p.s_alpha)}, be=${formatWithError(sol.beta, p.s_beta)}, ga=${formatWithError(sol.gamma, p.s_gamma)}`;
@@ -423,7 +486,7 @@ try {
         doc.text(sol.system.substring(0,4) + (sol.lattice === 'R' ? ' R' : ''), margin, yPos);
         doc.text(sol.m20.toFixed(2), margin + 15, yPos);
         doc.text((sol.fN_20 || 0).toFixed(2), margin + 30, yPos);
-        doc.text(sol.volume.toFixed(2), margin + 45, yPos);
+        doc.text(volumeText(sol), margin + 45, yPos);
         paramsWithMark(paramStr, mark);
         yPos += 5;
     });
@@ -521,7 +584,10 @@ try {
             }
         } else if (marg === Infinity) {
             wrap('Margin: the only class the data do not contradict.', margin + 5, SIZE.BODY);
-        } else if (marg === -Infinity) {
+        } else if (marg === -Infinity || marg === null) {
+            // null: no other class was refined as far as this one (Refine top
+            // too small), so no margin exists. Said, not left out: a missing
+            // line here read as if the class had been determined.
             doc.setTextColor(150, 60, 0);
             wrap(`NOT DECISIVE: ${sgMarginSummary(marg).text}.`, margin + 5, SIZE.BODY);
             doc.setTextColor(0, 0, 0);
@@ -604,7 +670,7 @@ try {
                 break;
         }
         
-        paramLines.push({ label: 'Volume', value: `= ${sol.volume.toFixed(2)} A^3` });
+        paramLines.push({ label: 'Volume', value: `= ${volumeText(sol)} A^3` });
     
         if (sol.zero_correction !== undefined) { 
             paramLines.push({ label: 'Zero Error (2theta)', value: `= ${formatWithError(sol.zero_correction, p.s_zero)} deg` });
@@ -824,7 +890,10 @@ try {
         yPos += 4;
 
         if (sol.analysis) {
-             doc.setFont(FONT.LABEL, 'normal').setFontSize(SIZE.H2).text('Possible Extinctions:', margin, yPos); 
+             // The higher-symmetry list above can end near the foot of the
+             // page; the heading was then left there alone, its text overleaf.
+             if (yPos > 270) { doc.addPage(); yPos = 20; }
+             doc.setFont(FONT.LABEL, 'normal').setFontSize(SIZE.H2).text('Possible Extinctions:', margin, yPos);
              let extinctionList = sol.analysis.detectedExtinctions || [];
              let extinctionText = "";
 
@@ -940,7 +1009,11 @@ try {
                              if (yPos > 280) { doc.addPage(); yPos = 20; }
                              doc.setFont(FONT.DATA, 'italic').setFontSize(SIZE.SMALL);
                              doc.setTextColor(150, 60, 0);
-                             doc.text(`Does not explain: ${unexplained.join('; ')}`, margin + 10, yPos);
+                             // Wrapped: several conditions ran past the right edge.
+                             doc.splitTextToSize(`Does not explain: ${unexplained.join('; ')}`, pdfWidth - 2 * margin - 10).forEach((l, i) => {
+                                 if (i > 0) yPos += 3.5;
+                                 doc.text(l, margin + 10, yPos);
+                             });
                              doc.setTextColor(0, 0, 0);
                              yPos += 4;
                          }
@@ -988,7 +1061,11 @@ try {
                           return softV > 0 ? `${key}:${hardV}(+${softV} soft)` : `${key}:${hardV}`;
                       })
                       .join(', ');
-                  doc.setFont(FONT.DATA, 'normal').setFontSize(SIZE.BODY).text(violText, margin, yPos);
+                  doc.setFont(FONT.DATA, 'normal').setFontSize(SIZE.BODY);
+                  doc.splitTextToSize(violText, pdfWidth - 2 * margin).forEach((l, i) => {
+                      if (i > 0) yPos += 4;
+                      doc.text(l, margin, yPos);
+                  });
                   yPos += 5;
                   if (sol.analysis.centeringViolations && sol.analysis.centeringViolationDetails) {
                        doc.setFont(FONT.DATA, 'italic').setFontSize(SIZE.SMALL); 
@@ -1178,6 +1255,7 @@ try {
     console.error("Failed to generate PDF:", error);
     showStatus("An error occurred during PDF generation.", 'error');
 } finally {
+    pdfReportBusy = false;
     // A report can be generated from the context menu WHILE a run is in
     // progress; the button is then the run's Stop button and must stay one
     // (setUIState owns it until the run ends).

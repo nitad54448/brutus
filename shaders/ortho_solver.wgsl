@@ -179,7 +179,10 @@ fn invert3x3_rows(r0: Vec3, r1: Vec3, r2: Vec3,
 fn extractCellOrtho(params: Vec3) -> RawOrthoSolution {
     let A: f32 = params[0]; let B: f32 = params[1]; let C: f32 = params[2]; 
 
-    if (A <= 1e-12 || B <= 1e-12 || C <= 1e-12) { return RawOrthoSolution(0.0, 0.0, 0.0, 0.0); }
+    // Every gate is written as a POSITIVE test, as in highsym_solver.wgsl: a
+    // NaN fails every comparison, so `x < min || x > max` let a NaN through
+    // all of them and on to the candidate buffer.
+    if (!(A > 1e-12) || !(B > 1e-12) || !(C > 1e-12)) { return RawOrthoSolution(0.0, 0.0, 0.0, 0.0); }
 
     let a_val = 1.0 / sqrt(A);
     let b_val = 1.0 / sqrt(B);
@@ -187,8 +190,8 @@ fn extractCellOrtho(params: Vec3) -> RawOrthoSolution {
 
     let min_ax = config.f_params2.x;
     let max_ax = config.f_params2.y;
-    if (a_val < min_ax || a_val > max_ax || b_val < min_ax || b_val > max_ax || c_val < min_ax || c_val > max_ax) { 
-        return RawOrthoSolution(0.0, 0.0, 0.0, 0.0); 
+    if (!(a_val >= min_ax && a_val <= max_ax && b_val >= min_ax && b_val <= max_ax && c_val >= min_ax && c_val <= max_ax)) {
+        return RawOrthoSolution(0.0, 0.0, 0.0, 0.0);
     }
     
     let volume = a_val * b_val * c_val;
@@ -203,7 +206,7 @@ fn extractCellOrtho(params: Vec3) -> RawOrthoSolution {
     if (vol_diag < atomicLoad(&solution_counter[2])) { atomicMin(&solution_counter[2], vol_diag); }
     if (vol_diag > atomicLoad(&solution_counter[3])) { atomicMax(&solution_counter[3], vol_diag); }
 
-    if (volume < config.f_params2.z || volume > config.f_params.z) { 
+    if (!(volume >= config.f_params2.z && volume <= config.f_params.z)) {
          return RawOrthoSolution(0.0, 0.0, 0.0, 0.0);
     }
     return RawOrthoSolution(a_val, b_val, c_val, 0.0);

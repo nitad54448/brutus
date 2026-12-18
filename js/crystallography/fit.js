@@ -155,9 +155,14 @@ const propagateCellErrorsNumerically = (params, V, toVec, names) => {
     const base = toVec(vals);
     if (!base) return {};
     const J = names.map(() => new Array(n).fill(0));
+    // The step is relative to the parameter's SCALE, not to the parameter: an
+    // off-diagonal term that is merely tiny (beta 1e-10 deg from 90) gave a
+    // step below the precision of the cell it moves, and a zero esd.
+    let scale = 0;
+    for (const v of vals) if (Number.isFinite(v)) scale = Math.max(scale, Math.abs(v));
     for (let j = 0; j < n; j++) {
         const original = vals[j];
-        const step = (Math.abs(original) * BRUTUS_LIMITS.derivativeRelativeStep) || BRUTUS_LIMITS.derivativeAbsoluteStep;
+        const step = (Math.max(Math.abs(original), scale) * BRUTUS_LIMITS.derivativeRelativeStep) || BRUTUS_LIMITS.derivativeAbsoluteStep;
         vals[j] = original + step;
         const forward = toVec(vals);
         vals[j] = original - step;
@@ -221,7 +226,20 @@ const propagateErrors = (system, fitResult, cell) => {
         }
         
         const cell_param_count = { cubic: 1, tetragonal: 2, hexagonal: 2, orthorhombic: 3, monoclinic: 4, triclinic: 6 };
-        if (num_params > cell_param_count[system]) { 
+        // Volume, every system: a Jacobian of V(fitted cell parameters) with
+        // the full covariance, so the correlations between a, c and beta are
+        // carried (combining the separate esds would lose them). V is the
+        // volume as reported: an R lattice keeps its hexagonal cell.
+        const nCell = cell_param_count[system];
+        if (nCell && num_params >= nCell && fitResult.solution && fitResult.solution.length >= nCell) {
+            const toVolume = (p) => {
+                const c = extractCellFromFit(p, system);
+                const v = c ? getVolume(c) : NaN;
+                return Number.isFinite(v) && v > 0 ? [v] : null;
+            };
+            Object.assign(errors, propagateCellErrorsNumerically(fitResult.solution.slice(0, nCell), V, toVolume, ['s_V']));
+        }
+        if (num_params > cell_param_count[system]) {
             errors.s_zero = Math.sqrt(Math.abs(V[num_params - 1][num_params - 1])) * DEG; 
         }
 

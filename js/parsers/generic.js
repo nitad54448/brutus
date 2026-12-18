@@ -23,14 +23,17 @@
         // silently loaded as Cu Kα, which mis-scales every d-spacing.
         let headerWavelength = null;
         // The unit may sit before the value, "Lambda(A) 1.5406", or after it,
-        // "wavelength = 0.15406 nm"; nm is converted, anything else is angstroms.
-        const WAVELENGTH_RX = /(?:wave\s*-?\s*length|lambda|\u03bb)\s*(?:\(\s*(nm|a|\u00e5|ang\w*)\s*\))?\s*[:=]?\s*([0-9]*\.[0-9]+)\s*(nm\b)?/i;
+        // "wavelength = 0.15406 nm" (or "nanometers"); nm is converted, anything
+        // else is angstroms. A decimal comma ("1,5406") is read too: skipped,
+        // the file silently kept the previous radiation.
+        const WAVELENGTH_RX = /(?:wave\s*-?\s*length|lambda|\u03bb)\s*(?:\(\s*(nm|a|\u00e5|ang\w*)\s*\))?\s*[:=]?\s*([0-9]*[.,][0-9]+)\s*(nm\b|nanomet\w*)?/i;
+        let headerWavelengthNm = false;
         const noteWavelength = (line) => {
             if (headerWavelength !== null) return;
             const m = WAVELENGTH_RX.exec(line);
-            const inNm = !!m && /^nm$/i.test(m[1] || m[3] || '');
-            const v = m ? parseFloat(m[2]) * (inNm ? 10 : 1) : NaN;
-            if (v > limits.minHeaderWavelength && v < limits.maxHeaderWavelength) headerWavelength = v;
+            const inNm = !!m && /^n/i.test(m[1] || m[3] || '');
+            const v = m ? parseFloat(m[2].replace(',', '.')) * (inNm ? 10 : 1) : NaN;
+            if (v > limits.minHeaderWavelength && v < limits.maxHeaderWavelength) { headerWavelength = v; headerWavelengthNm = inNm; }
         };
 
         // Per-line decimal-comma test (see below). A row whose angle happens
@@ -87,8 +90,14 @@
             const x = parseFloat(parts[0]);
             const y = parseFloat(parts[1]);
 
-            // If we get non-numeric data, it's either a header or a bad line
-            if (isNaN(x) || isNaN(y)) {
+            // If we get non-numeric data, it's either a header or a bad line.
+            // Infinity counts as non-numeric: "Infinity" (or an overflowing
+            // 1e999) used to pass, and the loader then cut the scan at it.
+            // Until the data start, both fields must be whole numbers: a
+            // letter-free header such as "15.01.2024 10:30" read through
+            // parseFloat became the point (15.01, 10).
+            if (!Number.isFinite(x) || !Number.isFinite(y) ||
+                (!dataStarted && !(Number.isFinite(Number(parts[0])) && Number.isFinite(Number(parts[1]))))) {
                 if (!dataStarted) headerLines++; // Still in the header
                 return;
             }
@@ -133,6 +142,15 @@
             }
         } else if (tth.length === 0) {
              throw new Error(`Could not parse any 2-column data from ${fileName}. File may be binary or have an unknown header.`);
+        }
+
+        // A unitless header value that is no tube line in angstroms but is one
+        // read as nm ("Wavelength 0.15406") is used as written -- synchrotron
+        // wavelengths of 0.1-0.2 A are real -- but the user is told.
+        if (headerWavelength !== null && !headerWavelengthNm && typeof nearestPresetLine === 'function' &&
+            !nearestPresetLine(headerWavelength) && nearestPresetLine(headerWavelength * 10)) {
+            notes.push(`The header gives a wavelength of ${headerWavelength} with no unit; it was read as ${headerWavelength} Å. ` +
+                       `If it is in nm, set ${(headerWavelength * 10).toFixed(5)} Å.`);
         }
 
         const out = { tth, intensity };

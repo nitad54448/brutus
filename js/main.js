@@ -18,5 +18,8 @@ checkWebGPUCapabilities();
 // Closing or reloading the tab would discard a run in progress, its
 // solutions, or hand-edited peaks: ask the browser to confirm first.
 window.addEventListener('beforeunload', (e) => {
-    if (isIndexing || solutions.length || peaksManuallyEdited) e.preventDefault();
+    if (isIndexing || solutions.length || peaksManuallyEdited) {
+        e.preventDefault();
+        e.returnValue = '';   // what Chrome before 119 and some WebViews still need to ask
+    }
 });

@@ -174,6 +174,10 @@ function mcEvaluateCell(cell, ctx) {
         fAll = calculateFiguresOfMerit(qsorted, pAll, impurity_peaks, tolFn, wavelength);
         cell.n_20 = p20.length;
         cell.n_all = pAll.length;
+        // The indexed counts refineAndTestSolution posts; the solution panel
+        // shows them, and a Refine MC cell used to arrive without them.
+        cell.idx_20 = countIndexedPeaks(qsorted, p20, tolFn);
+        cell.idx_all = countIndexedPeaks(qsorted, pAll, tolFn);
     } catch (e) { return null; }
 
     const m20 = (f20 && isFinite(f20.m20)) ? f20.m20 : 0;
@@ -255,6 +259,13 @@ function monteCarloPolish(sol, data, state, opts) {
         let accepted = 0, evaluated = 0, stepMul = 1.0;
 
         for (let it = 0; it < nIter; it++) {
+          // A rejected trial (outside the limits, no lines, no score) still
+          // counts as an iteration: the block is left with `break trial`, not
+          // `continue`, so the cooling and the step adaptation below run every
+          // time. With `continue` a run near a limit annealed hotter than set,
+          // and a skipped 50th iteration divided 100 iterations' acceptances
+          // by 50 and widened the step.
+          trial: {
             const trialP = new Array(nPar);
             let ok = true;
             for (let i = 0; i < nPar; i++) {
@@ -264,27 +275,27 @@ function monteCarloPolish(sol, data, state, opts) {
                 if (v > hi[i]) v = hi[i];
                 trialP[i] = v;
             }
-            if (!ok) continue;
+            if (!ok) break trial;
 
             let trialZ = curZ;
             if (refineZero) {
                 trialZ = curZ + mcGauss(rng) * zeroStepDeg * stepMul;
-                if (!isFinite(trialZ)) continue;
+                if (!isFinite(trialZ)) break trial;
                 if (trialZ < z0 - zeroMaxDeg) trialZ = z0 - zeroMaxDeg;
                 if (trialZ > z0 + zeroMaxDeg) trialZ = z0 + zeroMaxDeg;
             }
 
             const trialCell = mcParamsToCell(trialP, system, max_volume, sol.lattice, data);
-            if (!trialCell) continue;
+            if (!trialCell) break trial;
             if (carryZero) trialCell.zero_correction = trialZ;
 
             let qsorted;
             try { qsorted = generateQArray_for_worker(trialCell, q_max, wavelength); }
-            catch (e) { continue; }
-            if (!qsorted || qsorted.length === 0) continue;
+            catch (e) { break trial; }
+            if (!qsorted || qsorted.length === 0) break trial;
 
             const sm = mcSmoothScore(qsorted, peaks_sorted_by_q, tolFn, trialZ, wavelength);
-            if (!isFinite(sm)) continue;
+            if (!isFinite(sm)) break trial;
             evaluated++;
 
             const d = sm - curSmooth;
@@ -308,6 +319,7 @@ function monteCarloPolish(sol, data, state, opts) {
                     }
                 }
             }
+          }
 
             T *= cooling;
             if ((it + 1) % 50 === 0) {

@@ -77,6 +77,16 @@ class RefinementWorkerPool {
                 console.error('Refinement worker failed:', err.message);
                 this._removeWorker(w);
             };
+            // A message that cannot be deserialized never reaches onmessage. If
+            // it was a 'done', the batch would wait for the 30 s stall watchdog;
+            // treat it as a failed worker straight away instead.
+            w.onmessageerror = () => {
+                if (!this.workers.includes(w)) return;
+                this._crashCount++;
+                this.onFailure('Refinement worker failed; some candidates were not refined.');
+                console.error('Refinement worker sent a message that could not be read.');
+                this._removeWorker(w);
+            };
             if (this._initPayload) w.postMessage(this._initPayload);
         }
     }
@@ -85,7 +95,12 @@ class RefinementWorkerPool {
         if (!this._initialised || !this.workers.includes(w) || !msg || !msg.type) return;
         const id = msg.batchId;
         if (id === undefined && (msg.type === 'cellError' || msg.type === 'batchError')) {
-            this._crashCount++;
+            // An init failure is the scripts themselves (version skew, a stale
+            // or truncated file), not this one worker: a respawn loads the same
+            // files and fails the same way. Stop respawning for this run
+            // (init() resets the count), instead of re-importing the whole
+            // crystallography code up to 3 x size times.
+            this._crashCount = Infinity;
             this.onFailure(msg.message || 'Refinement worker initialization failed.');
             console.error('Refinement worker init error:', msg.message);
             this._removeWorker(w);
@@ -145,6 +160,9 @@ class RefinementWorkerPool {
         // The idle workers stay for the next run, but not with this run's
         // de-duplication ledger (up to 20,000 keys each) held until then.
         this.reset();
+        // Nor the run's init message (its peak list): only _spawn() reads it,
+        // and refineBatch() spawns nothing until the next init() sets a new one.
+        this._initPayload = null;
         this._wake();
     }
     reset() {

@@ -19,8 +19,16 @@ function logSliderToValue(position) {
     return Math.exp(minLog + scale * position);
 }
 // findPeaks is defined in js/peaks/peak-finder.js, which loads later;
-// the arrow defers the lookup to call time.
-const debouncedFindPeaks = debounce((...args) => findPeaks(...args), 250);
+// the call is deferred to the timer. Cancellable, unlike debounce(): a
+// re-detection still pending from a range or wavelength change must not fire
+// after a hand edit made within its 250 ms and replace that edit
+// (cancelPendingFindPeaks, called wherever peaksManuallyEdited is set).
+let pendingFindPeaks = null;
+const debouncedFindPeaks = (...args) => {
+    clearTimeout(pendingFindPeaks);
+    pendingFindPeaks = setTimeout(() => { pendingFindPeaks = null; findPeaks(...args); }, 250);
+};
+const cancelPendingFindPeaks = () => { clearTimeout(pendingFindPeaks); pendingFindPeaks = null; };
 const debouncedUpdateAndRedraw = debounce(() => {
     if (isIndexing) return;
     if (!fullExperimentalData || !fullExperimentalData.tth.length) return;
@@ -42,6 +50,8 @@ const debouncedUpdateAndRedraw = debounce(() => {
     // that leaves the plotted data untouched must not discard hand edits --
     // the same rule as the wavelength 'change' handler in js/core/inputs.js;
     // the callers have already re-derived d / q and the Ka2 flags for the new wavelength.
+    // When the data DID change (stripping switched off) the callers asked
+    // before discarding a hand-edited list (confirmPeakRedetect, wavelength.js).
     if (dataChanged || !peaksManuallyEdited) {
         findPeaks();
     } else {
@@ -119,7 +129,11 @@ const updatePlotRange = (updateYScale = false) => {
     const max = parseFloat(ui.tthMaxSlider.value);
     // The sliders are always in 2-theta, the axis may not be. Map both ends
     // and take the numeric extremes, because d runs the other way round.
-    const xa = xF(min), xb = xF(max);
+    // In d the lower end is held to the first measured point: the slider's
+    // 0.01-degree grid floors a scan starting below 0.01 deg to 0, where d
+    // tends to infinity (8.8e5 A at the 1e-4 deg clamp of the d axis).
+    const dataLo = workingExperimentalData.tth.length ? workingExperimentalData.tth[0] : min;
+    const xa = xF(xAxisMode === 'd' ? Math.max(min, dataLo) : min), xb = xF(max);
     xrdChart.options.scales.x.min = Math.min(xa, xb);
     xrdChart.options.scales.x.max = Math.max(xa, xb);
     if (updateYScale) {

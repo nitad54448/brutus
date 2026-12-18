@@ -63,6 +63,7 @@
         // Every remaining token must be a number, or this is not the format.
         const values = [];
         const perLine = [];
+        const lineFirst = [];
         for (let j = i + 1; j < lines.length; j++) {
             const t = lines[j].trim();
             if (t === '') continue;
@@ -74,6 +75,7 @@
                 if (!Number.isFinite(v)) return null;
                 values.push(v);
             }
+            lineFirst.push(values[values.length - parts.length]);
         }
         if (values.length === 0) return null;
 
@@ -92,7 +94,16 @@
         const countMatches = values.length >= nExpected - 1 && values.length <= nExpected + slack;
 
         const packedLines = perLine.filter(n => n >= limits.fullprofPackedMinColumns).length;
-        const isPacked = packedLines >= limits.fullprofPackedMinLines && packedLines >= limits.fullprofPackedFraction * perLine.length;
+        // A table of four or more columns whose first column is the angle
+        // ("10.00,123.4,120.1,50.2"), under a start/step/end line, is packed
+        // too: read as this format, its angles became intensities. Its first
+        // values climb in equal steps inside the header's own range, which
+        // the first counts of successive intensity lines do not.
+        const stride = lineFirst.length >= 3 ? lineFirst[1] - lineFirst[0] : 0;
+        const angleColumn = stride > 0 && lineFirst.every((v, k) =>
+            Math.abs(v - (lineFirst[0] + k * stride)) <= 1e-6 * Math.max(1, Math.abs(v)) &&
+            v >= start - step && v <= end + step);
+        const isPacked = !angleColumn && packedLines >= limits.fullprofPackedMinLines && packedLines >= limits.fullprofPackedFraction * perLine.length;
 
         if (!countMatches && !isPacked) return null;
 

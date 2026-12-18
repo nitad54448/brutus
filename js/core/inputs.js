@@ -35,7 +35,10 @@ if (typeof document !== 'undefined' && typeof document.addEventListener === 'fun
         if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
         const el = e.target;
         if (!el || typeof el.matches !== 'function' || !el.matches(DECIMAL_FIELD) || el.disabled || el.readOnly) return;
-        const step = parseFloat(el.step), current = Number(String(el.value).trim().replace(',', '.'));
+        // A blank field is not 0 (Number('') is): stepping it jumped to the
+        // minimum. It is left alone, and the run reads its last valid value.
+        const raw = String(el.value).trim();
+        const step = parseFloat(el.step), current = raw === '' ? NaN : Number(raw.replace(',', '.'));
         if (!(step > 0) || !Number.isFinite(current)) return;
         e.preventDefault();
         const places = (text) => { const m = /\.(\d+)/.exec(String(text)); return m ? m[1].length : 0; };

@@ -59,6 +59,14 @@ async function loadSpaceGroupData() {
         // loading stayed assigned, and the analysis went on using it.
         spaceGroupData = null;
         console.error("Could not load sg_ops.json:", error);
+        // Opened as a file, the database is there but cannot be fetched:
+        // telling the user to rebuild it sent them the wrong way.
+        if (typeof location !== 'undefined' && location.protocol === 'file:') {
+            showStatus("Brutus must be served over HTTP (for example: python -m http.server in its folder), " +
+                       "not opened as a file: sg_ops.json cannot be read from file://. " +
+                       "Space group analysis will be disabled.", "error", 10000);
+            return;
+        }
         showStatus("Warning: could not load sg_ops.json (" + error.message +
                    "). Space group analysis will be disabled. Build it with " +
                    "python3 build_sg_db.py --out sg_ops.json", "error", 10000);

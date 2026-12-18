@@ -63,6 +63,10 @@ function generateHKL_for_analysis(params, lambda, maxTth, mode = 'full') {
     const alpha = alpha_in ?? 90; const beta = beta_in ?? 90;
     const gamma = gamma_in ?? (system === 'hexagonal' ? 120 : 90);
 
+    // No wavelength, no range: no lines. A wavelength of 0 made d_min 0 and
+    // every loop bound below Infinity, so the generator never returned.
+    if (!(lambda > 0) || !isFinite(lambda) || !(maxTth > 0)) return mode === 'q_only' ? new Float64Array(0) : [];
+
     const reflections = [];
     const latticeFilter = latticeLineFilter(params);
     const d_min = lambda / (2 * Math.sin(maxTth * Math.PI / 360));
@@ -133,12 +137,15 @@ function generateHKL_for_analysis(params, lambda, maxTth, mode = 'full') {
                 const h_term = h * h * a_star_sq, h_l_coeff = h * ac_star_term;
                 const l_vertex_h_only = (c_star_sq !== 0) ? h_l_coeff / (2 * c_star_sq) : 0;
                 const q_min_for_h = (c_star_sq * l_vertex_h_only * l_vertex_h_only) - (h_l_coeff * l_vertex_h_only) + h_term;
-                if (q_min_for_h > q_max_limit) continue;
+                // The lowest q over l is h^2/a^2 (+ k^2 b*^2 below), increasing in
+                // h and in k: once past the limit, every larger index is too, so
+                // both loops stop instead of running on to h_max / k_max.
+                if (q_min_for_h > q_max_limit) break;
                 for (let k = 0; k <= k_max; k++) {
                     const k_term = (k * k) * b_star_sq, hk_term = h_term + k_term;
                     const l_vertex = l_vertex_h_only;
                     const q_min_for_hk = (c_star_sq * l_vertex * l_vertex) - (h_l_coeff * l_vertex) + hk_term;
-                    if (q_min_for_hk > q_max_limit) { if (k === 0) break; else continue; }
+                    if (q_min_for_hk > q_max_limit) break;
                     // q(l) = c*^2 l^2 - h_l_coeff l + hk_term is an upward parabola,
                     // so the l values with q <= q_max_limit form a contiguous interval.
                     // Solve for it instead of sweeping the whole [-l_max, l_max] box.

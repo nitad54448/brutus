@@ -81,7 +81,7 @@ if (!isDuplicate) {
         // decides which solutions survive the prune.
         const rank = (x) => (x && isFinite(x.m20)) ? x.m20 : -Infinity;
         solutions.sort((a, b) => rank(b) - rank(a));
-        solutions = selectWithSystemReserve(solutions, PRUNE_TO_COUNT);
+        solutions = pruneRunReservoir(solutions, runToken, PRUNE_TO_COUNT);
         // The open solution may just have been pruned: deselect it.
         if (selectedSolution && !solutions.includes(selectedSolution) &&
             typeof applySolutionSelection === 'function') applySolutionSelection(null);
@@ -224,8 +224,23 @@ const selectWithSystemReserve = (ranked, cap) => {
     for (const s of ranked) { if (chosen.size >= cap) break; chosen.add(s); }
     return ranked.filter(s => chosen.has(s));
 };
+// The in-run reservoir cut (500 -> 400) applies to the cells of the run in
+// progress only. Cells of earlier runs were fitted to other data, so their
+// M(20) does not compare with this run's (see applyFinalSieve); ranked
+// together, a run on new peaks that posted a few hundred better-scoring cells
+// silently pushed every earlier cell out before the final sieve, which is
+// documented to let them fill the places this run leaves. They are few (the
+// final list of a run), so they are simply kept. `ranked` is best first; its
+// order is kept.
+const pruneRunReservoir = (ranked, runToken, cap) => {
+    const isCurrent = (s) => !!s && s._runToken === runToken;
+    const current = ranked.filter(isCurrent);
+    if (current.length === ranked.length) return selectWithSystemReserve(ranked, cap);
+    const kept = new Set(selectWithSystemReserve(current, cap));
+    return ranked.filter(s => !isCurrent(s) || kept.has(s));
+};
 // What the last sieve did, for the caller's log and final message:
-// { discarded, pairs, capped }.
+// { discarded, pairs, capped, invalid }.
 let lastSieveReport = null;
 // Options:
 //   quiet           no status message (the sieve is also used to pick the
@@ -236,6 +251,10 @@ let lastSieveReport = null;
 const applyFinalSieve = (candidates, { quiet = false, mark = true, currentContext = null } = {}) => {
     const valid = candidates.filter(s => s && Number.isFinite(s.volume) &&
         s.volume > 0 && Number.isFinite(s.m20) && s.m20 > 0);
+    // Cells that cannot be ranked leave the list here. They used to go without
+    // a word (`discarded` counts only cells merged into an equivalent one), so
+    // a row from an earlier run or a project file could vanish unexplained.
+    const invalid = candidates.filter(Boolean).length - valid.length;
     // Compare best-first: an equivalent cell is never kept twice, and a
     // distinct cell merely sharing its volume is never discarded.
     const symmetryOrder = SIEVE_SYMMETRY_RANK;
@@ -356,12 +375,13 @@ const applyFinalSieve = (candidates, { quiet = false, mark = true, currentContex
         }
     }
     const capped = kept.length - out.length;
-    lastSieveReport = { discarded, pairs: nPairs, capped };
-    if (!quiet && (discarded || nPairs || capped)) {
+    lastSieveReport = { discarded, pairs: nPairs, capped, invalid };
+    if (!quiet && (discarded || nPairs || capped || invalid)) {
         const parts = [];
         if (discarded) parts.push(`Sieve discarded ${discarded} equivalent solution(s).`);
         if (nPairs) parts.push(`${nPairs} cell(s) kept beside a lower-symmetry description that fits better (marked ≡): choose between them.`);
         if (capped) parts.push(`${capped} further distinct cell(s) dropped by the ${FINAL_SOLUTION_CAP}-solution cap (lowest M(20) first).`);
+        if (invalid) parts.push(`${invalid} cell(s) without a valid volume or M(20) removed.`);
         showStatus(parts.join(' '), 'success');
     }
     return out;
@@ -498,7 +518,8 @@ const solutionBodyHtml = (sol) => {
     return '<dl class="sol-dl">' +
         row('Symmetry', escapeSolutionHtml(sol.system) + (sol.lattice === 'R' ? ', R lattice (hexagonal axes)' : '')) +
         row('Cell', `a ${esd(sol.a, err.s_a, 4)}, b ${esd(b, sB, 4)}, c ${esd(c, sC, 4)} Å<br>α ${esd(al, err.s_alpha, 3)}, β ${esd(be, err.s_beta, 3)}, γ ${esd(ga, err.s_gamma, 3)}°`) +
-        row('Volume', `${sol.volume.toFixed(2)} Å³`) +
+        // With its standard deviation when the fit propagated one (errors.s_V, Å³).
+        row('Volume', `${esd(sol.volume, err.s_V, 2)} Å³`) +
         row('Merit', merit) +
         (meritAll ? row('All peaks', meritAll, 'sol-fom') : '') +
         (fin(sol.idx_20) ? row('Indexed', `${sol.idx_20} of the first ${n20}` +

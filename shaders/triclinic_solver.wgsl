@@ -267,7 +267,10 @@ fn extractCell(params: Vec6) -> RawSolution {
     let p1: f32 = params[0]; let p2: f32 = params[1]; let p3: f32 = params[2];
     let p4: f32 = params[3]; let p5: f32 = params[4]; let p6: f32 = params[5];
 
-    if (p1 <= 1e-12 || p2 <= 1e-12 || p3 <= 1e-12) { return RawSolution(0.0,0.0,0.0,0.0,0.0,0.0,0.,0.); }
+    // Every gate is written as a POSITIVE test, as in highsym_solver.wgsl: a
+    // NaN fails every comparison, so `x < min || x > max` let a NaN through
+    // all of them and on to the candidate buffer.
+    if (!(p1 > 1e-12) || !(p2 > 1e-12) || !(p3 > 1e-12)) { return RawSolution(0.0,0.0,0.0,0.0,0.0,0.0,0.,0.); }
 
     let G_star = mat3x3<f32>(
         vec3<f32>(p1, p6/2.0, p5/2.0),
@@ -276,14 +279,14 @@ fn extractCell(params: Vec6) -> RawSolution {
     );
     
     let G = invert3x3(G_star);
-    if (G[0][0] <= 1e-6 || G[1][1] <= 1e-6 || G[2][2] <= 1e-6) { return RawSolution(0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0); }
+    if (!(G[0][0] > 1e-6) || !(G[1][1] > 1e-6) || !(G[2][2] > 1e-6)) { return RawSolution(0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0); }
 
     let a: f32 = sqrt(G[0][0]);
     let b: f32 = sqrt(G[1][1]);
     let c: f32 = sqrt(G[2][2]);
     let min_ax = config.f_params2.x;
     let max_ax = config.f_params2.y;
-    if (a < min_ax || a > max_ax || b < min_ax || b > max_ax || c < min_ax || c > max_ax) { return RawSolution(0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0); }
+    if (!(a >= min_ax && a <= max_ax && b >= min_ax && b <= max_ax && c >= min_ax && c <= max_ax)) { return RawSolution(0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0); }
 
     let alpha_cos = clamp(G[1][2] / (b*c), -1.0, 1.0);
     let beta_cos = clamp(G[0][2] / (a*c), -1.0, 1.0);
@@ -292,12 +295,14 @@ fn extractCell(params: Vec6) -> RawSolution {
     let beta = acos(beta_cos) * DEG;
     let gamma = acos(gamma_cos) * DEG;
 
-    if (alpha < config.f_params3.x || alpha > config.f_params3.y || beta < config.f_params3.x || beta > config.f_params3.y || gamma < config.f_params3.x || gamma > config.f_params3.y) {
-        return RawSolution(0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0); 
+    let min_ang = config.f_params3.x;
+    let max_ang = config.f_params3.y;
+    if (!(alpha >= min_ang && alpha <= max_ang && beta >= min_ang && beta <= max_ang && gamma >= min_ang && gamma <= max_ang)) {
+        return RawSolution(0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0);
     }
 
     let V_star_sq = determinant(G_star);
-    if (V_star_sq <= 1e-12) { return RawSolution(0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0); }
+    if (!(V_star_sq > 1e-12)) { return RawSolution(0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0); }
     let volume = 1.0 / sqrt(V_star_sq);
     
     // Diagnostics: volume range of everything that cleared the axis test, taken
@@ -310,7 +315,7 @@ fn extractCell(params: Vec6) -> RawSolution {
     if (vol_diag < atomicLoad(&solution_counter[2])) { atomicMin(&solution_counter[2], vol_diag); }
     if (vol_diag > atomicLoad(&solution_counter[3])) { atomicMax(&solution_counter[3], vol_diag); }
 
-    if (volume < config.f_params2.z || volume > config.f_params.z) { return RawSolution(0.0,0.0,0.0,0.0,0.0,0.0,0.,0.); }
+    if (!(volume >= config.f_params2.z && volume <= config.f_params.z)) { return RawSolution(0.0,0.0,0.0,0.0,0.0,0.0,0.,0.); }
     
     return RawSolution(a, b, c, alpha, beta, gamma,0.,0.);
 }

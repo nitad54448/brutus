@@ -225,6 +225,23 @@ mcApplyBtn.addEventListener('click', () => {
             return;
         }
 
+        // The MC is deterministic (fixed seeds): run again on the same cell and
+        // peaks it finds the same child, and each Apply used to list it once
+        // more. An identical cell already in the list is selected instead.
+        const sameCell = (s) => s.system === res.system && (s.lattice || 'P') === (res.lattice || 'P') &&
+            ['a', 'b', 'c', 'alpha', 'beta', 'gamma', 'zero_correction'].every(k => {
+                const x = Number(s[k] ?? 0), y = Number(res[k] ?? 0);
+                return Math.abs(x - y) <= 1e-6 * Math.max(1, Math.abs(y));
+            });
+        const already = solutions.find(s => s !== parent && sameCell(s));
+        if (already) {
+            closeMcModal();
+            if (typeof applySolutionSelection === 'function') applySolutionSelection(already);
+            showStatus(`This refined cell is already listed (M20 ${Number(already.m20 || 0).toFixed(2)}): ` +
+                       'it has been selected, not added again.', 'info', 6000);
+            return;
+        }
+
         res._fitContext = `refine-mc:${Date.now()}`;
         try {
             res.analysis = analyzeSystematicAbsences(res, inRange, spaceGroupData, wl, te, tMax, imp, tMin);

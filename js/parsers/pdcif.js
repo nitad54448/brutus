@@ -80,10 +80,18 @@
                 const y = column(lp, iTag);
                 if (tTag) return { tth: column(lp, tTag), intensity: y };
                 // Range-described scan: _pd_meas_2theta_range_min / _max / _inc.
+                // The increment may be left out when _max is given: it is then
+                // (max - min) / (points - 1).
+                const stepOf = p => {
+                    const inc = cifNumber(items[p + 'inc']);
+                    if (Number.isFinite(inc)) return inc;
+                    const span = cifNumber(items[p + 'max']) - cifNumber(items[p + 'min']);
+                    return y.length > 1 && span > 0 ? span / (y.length - 1) : NaN;
+                };
                 const pre = ['_pd_meas_2theta_range_', '_pd_proc_2theta_range_']
-                    .find(p => Number.isFinite(cifNumber(items[p + 'min'])) && Number.isFinite(cifNumber(items[p + 'inc'])));
+                    .find(p => Number.isFinite(cifNumber(items[p + 'min'])) && Number.isFinite(stepOf(p)));
                 if (pre) {
-                    const start = cifNumber(items[pre + 'min']), inc = cifNumber(items[pre + 'inc']);
+                    const start = cifNumber(items[pre + 'min']), inc = stepOf(pre);
                     return { tth: y.map((_, k) => start + k * inc), intensity: y };
                 }
             }

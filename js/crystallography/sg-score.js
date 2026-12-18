@@ -146,20 +146,26 @@ function sgViolationEps(v, epsBase) {
 // falsifies, so the second kind is where the budget has to be able to go.
 // Within each kind the weakest still goes first, so the strongest peak in the
 // pattern is still the last thing anyone can buy.
+//
+// HARD VIOLATIONS BEFORE SOFT ONES, for the same reason. A soft violation (Ka2,
+// weak, ambiguous) never falsifies, and it is weak by definition, so ordering
+// all violations by intensity spent the budget on those first: one hard line
+// beside two weak ones stayed falsifying at an allowance of 1 or 2, while the
+// note told the user to raise the allowance.
 function sgApplyImpurityAllowance(stats, allowance) {
     const n = Math.max(0, Math.floor(allowance || 0));
     if (!n) return { violations: stats.violations, nUnindexed: stats.unindexed };
 
     const items = [];
-    stats.violations.forEach((v, i) => items.push({ kind: 'viol', idx: i, rel: v.rel ?? 1 }));
+    stats.violations.forEach((v, i) => items.push({ kind: (v.ka2 || v.weak || v.ambiguous) ? 'soft' : 'hard', idx: i, rel: v.rel ?? 1 }));
     stats.unindexedRel.forEach((r, i) => items.push({ kind: 'unidx', idx: i, rel: r ?? 1 }));
-    const rank = (it) => (it.kind === 'viol' ? 0 : 1);
+    const rank = (it) => (it.kind === 'hard' ? 0 : it.kind === 'soft' ? 1 : 2);
     items.sort((a, b) => (rank(a) - rank(b)) || (a.rel - b.rel));
 
     const dropViol = new Set();
     let dropUnidx = 0;
     for (let i = 0; i < Math.min(n, items.length); i++) {
-        if (items[i].kind === 'viol') dropViol.add(items[i].idx); else dropUnidx++;
+        if (items[i].kind !== 'unidx') dropViol.add(items[i].idx); else dropUnidx++;
     }
     return {
         violations: stats.violations.filter((_, i) => !dropViol.has(i)),
@@ -733,9 +739,14 @@ function sgComparableTier(ranked) {
     const restricted = same.length > 0 && same.length < surviving.length;
     return { tier: same.length ? same : surviving, restricted, mode };
 }
+// A tier of one is "the only class the data do not contradict" only when the
+// tier was not cut down to the leader's refinement depth. When it was (Refine
+// top = 1, say), other surviving classes exist and were merely refined less
+// far: there is no comparable runner-up, so the margin is null -- unknown, and
+// never decisive -- rather than Infinity.
 function sgMarginInfo(ranked) {
     const { tier, restricted, mode } = sgComparableTier(ranked);
-    const margin = tier.length < 2 ? Infinity : tier[0].score - tier[1].score;
+    const margin = tier.length < 2 ? (restricted ? null : Infinity) : tier[0].score - tier[1].score;
     return { margin, mode, nCompared: tier.length, restricted, tier };
 }
 function sgMargin(ranked) {
@@ -746,14 +757,21 @@ function sgMargin(ranked) {
 // it reported a class that had lost as decisively ahead.
 //   leader             its lead over the next comparable row
 //   any other row      negative: how far it trails the best of the others
-//   only row in tier   Infinity, as sgMargin()
+//   only row in tier   Infinity, as sgMargin(); null when the tier was cut to
+//                      the leader's refinement depth (see sgMarginInfo)
 //   outside the tier   -Infinity: falsified, or refined less deeply than the
 //                      leader, so no margin can be stated for it
+//
+// A FALSIFIED ROW NEVER HAS A MARGIN, even when nothing survives and the
+// falsified rows therefore make up the tier. Measured among themselves, the
+// least-bad of them led the next by several nats and the added cell was
+// badged, reported and written to the pdCIF as a decisive determination --
+// of a class a strong peak contradicts.
 function sgRowMargin(ranked, row) {
-    const { tier } = sgComparableTier(ranked);
-    if (!tier.includes(row)) return -Infinity;
+    const { tier, restricted } = sgComparableTier(ranked);
+    if (!tier.includes(row) || (row.nHardEff || 0) > 0) return -Infinity;
     const others = tier.filter(r => r !== row);
-    if (!others.length) return Infinity;
+    if (!others.length) return restricted ? null : Infinity;
     return row.score - others.reduce((m, r) => Math.max(m, r.score), -Infinity);
 }
 // A stored margin in words, shared by the status line, the pdCIF and the report.
@@ -761,6 +779,7 @@ function sgMarginSummary(margin) {
     const decisive = typeof margin === 'number' && margin >= SG_DECISIVE_NATS;
     if (margin === Infinity) return { decisive, text: 'the only class the data do not contradict' };
     if (margin === -Infinity) return { decisive, text: 'ruled out by the data, or not refined as far as the leading class, so it has no margin' };
+    if (margin === null) return { decisive, text: 'no other class was refined as far as this one, so no margin can be stated' };
     if (!Number.isFinite(margin)) return { decisive, text: 'no margin recorded' };
     if (margin < 0) return { decisive, text: `${(-margin).toFixed(1)} nats behind the leading class` };
     return { decisive, text: `${decisive ? '' : 'only '}${margin.toFixed(1)} nats ahead of the runner-up` };

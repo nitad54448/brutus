@@ -24,19 +24,29 @@ function refreshWorkspaceStatus() {
     workspaceNode('workspace-solution').textContent = sol ?
         `${sol.system} · a ${sol.a.toFixed(4)} b ${(sol.b ?? sol.a).toFixed(4)} c ${(sol.c ?? sol.a).toFixed(4)} Å · α ${(sol.alpha ?? 90).toFixed(2)} β ${(sol.beta ?? 90).toFixed(2)} γ ${(sol.gamma ?? (sol.system === 'hexagonal' ? 120 : 90)).toFixed(2)}° · M(${Number.isFinite(sol.n_20) ? sol.n_20 : 20}) ${Number(sol.m20 || 0).toFixed(1)}` : 'No solution selected';
 }
+function workspaceLogItem(entry) {
+    const li = document.createElement('li');
+    li.textContent = `${new Date(entry.time).toLocaleTimeString()} · ${entry.message}`;
+    li.dataset.type = entry.type;
+    return li;
+}
+// One line is added, and the oldest dropped at the cap. Every status message
+// lands here, and rebuilding up to 1000 lines for each one was wasted work,
+// with the Log tab usually not even on screen.
 function appendWorkspaceLog(message, type = 'info') {
-    workspaceLog.push({ time: new Date().toISOString(), message: String(message), type });
+    const entry = { time: new Date().toISOString(), message: String(message), type };
+    workspaceLog.push(entry);
     if (workspaceLog.length > BRUTUS_LIMITS.workspace.logEntries) workspaceLog.shift();
-    renderWorkspaceLog();
+    const list = workspaceNode('workspace-log');
+    if (list) {
+        list.append(workspaceLogItem(entry));
+        while (list.childElementCount > workspaceLog.length) list.firstElementChild.remove();
+    }
     refreshWorkspaceStatus();
 }
+// The whole list, for a log replaced at once (a project opened).
 function renderWorkspaceLog() {
-    workspaceNode('workspace-log').replaceChildren(...workspaceLog.map(entry => {
-        const li = document.createElement('li');
-        li.textContent = `${new Date(entry.time).toLocaleTimeString()} · ${entry.message}`;
-        li.dataset.type = entry.type;
-        return li;
-    }));
+    workspaceNode('workspace-log').replaceChildren(...workspaceLog.map(workspaceLogItem));
 }
 function workspaceControls() {
     return [...document.querySelectorAll('#controls-panel input[id], #controls-panel select[id], #chart-toolbar select[id], #chart-toolbar input[id]')]
@@ -111,6 +121,46 @@ function workspaceHistoryBytes(history) {
     }).length;
     return pool.reduce((bytes, array) => bytes + JSON.stringify(array).length, rest);
 }
+// What one entry adds to workspaceHistoryBytes(): its JSON with the pooled
+// pattern arrays (`shared`, a Set of them) left out.
+function workspaceEntryBytes(entry, shared) {
+    return JSON.stringify(entry, function (key, value) {
+        return shared.has(value) ? 0 : workspaceJsonReplacer(key, value);
+    }).length;
+}
+// Append a captured state to `history`, its pattern arrays shared with the runs
+// already there. Returns the bytes it adds: its own JSON and any new array.
+function appendWorkspaceHistory(history, started, state) {
+    const pool = workspaceArrayPool(history.map(entry => entry.state)), known = pool.length;
+    const entry = { started, state: shareWorkspaceArrays(state, pool) };
+    history.push(entry);
+    return workspaceEntryBytes(entry, new Set(pool)) +
+        pool.slice(known).reduce((bytes, array) => bytes + JSON.stringify(array).length, 0);
+}
+// Drop the oldest entries of `history` (in place) until about `targetBytes`
+// are left, always keeping the latest; returns the size left. Each entry and
+// each pattern array is measured once: re-measuring the whole history after
+// every removal (a JSON.stringify of up to 100 MB per removed run) froze the
+// page for seconds. An array a later run still holds stays counted.
+function pruneWorkspaceHistory(history, targetBytes) {
+    const pool = workspaceArrayPool(history.map(entry => entry.state)), shared = new Set(pool);
+    const arrayBytes = new Map(pool.map(array => [array, JSON.stringify(array).length]));
+    const arraysOf = entry => workspaceArrayPool([entry.state]);
+    const holders = new Map();
+    for (const entry of history) for (const array of arraysOf(entry)) holders.set(array, (holders.get(array) || 0) + 1);
+    const own = history.map(entry => workspaceEntryBytes(entry, shared));
+    let bytes = own.reduce((sum, n) => sum + n, 0) + pool.reduce((sum, array) => sum + arrayBytes.get(array), 0);
+    while (history.length > 1 && bytes > targetBytes) {
+        const entry = history.shift();
+        bytes -= own.shift();
+        for (const array of arraysOf(entry)) {
+            const left = holders.get(array) - 1;
+            holders.set(array, left);
+            if (!left) bytes -= arrayBytes.get(array);
+        }
+    }
+    return bytes;
+}
 // Project file (version 2, the only one read): the pattern arrays are written once, in `arrays`,
 // and each state refers to them as { $array: index }.
 function packWorkspaceProject(state, history, log) {
@@ -135,7 +185,9 @@ function unpackWorkspaceProject(project) {
     const resolve = state => {
         for (const slot of WORKSPACE_ARRAY_SLOTS) {
             const holder = workspaceArraySlot(state, slot), ref = holder && holder[slot[1]];
-            if (!holder || !(slot[1] in holder)) continue;   // absent: validateWorkspace reports it
+            // Absent, or not an object at all: validateWorkspace reports it (the
+            // `in` operator threw "Cannot use 'in' operator..." on a string).
+            if (!holder || typeof holder !== 'object' || !(slot[1] in holder)) continue;
             if (!ref || typeof ref !== 'object' || Array.isArray(ref) || !Number.isInteger(ref.$array) || ref.$array < 0 || ref.$array >= arrays.length) throw Error('Invalid project array reference.');
             holder[slot[1]] = arrays[ref.$array];
         }
@@ -254,7 +306,7 @@ function validateWorkspace(data) {
         for (const key of ['lastGpuRunSettings','lastRunTotals','lastRunParameters']) if (data.stats[key] != null && !record(data.stats[key])) invalid(key);
         if (data.stats.lastRunParameters) {
             numbers(data.stats.lastRunParameters, ['wavelength','maxVolume','tthError','impurityPeaks','tthMin','tthMax','peaksUsed','peaksPicked']);
-            strings(data.stats.lastRunParameters, ['started','file','radiation','minPeak','prominence']);
+            strings(data.stats.lastRunParameters, ['started','file','radiation','minPeak','prominence','peakList']);
             for (const key of ['refineZero','ka2Stripped']) {
                 const flag = data.stats.lastRunParameters[key];
                 if (flag != null && typeof flag !== 'boolean') invalid(key);
@@ -316,6 +368,11 @@ function applyWorkspace(data) {
         if (el.type === 'checkbox') el.checked = !!saved.checked;
     }
     for (const el of ui.systemCheckboxes) {
+        // Without WebGPU the GPU-only systems stay unticked and disabled
+        // (disableGpuOnlySystems): a project saved on a GPU machine ticked a
+        // box the user could not untick, and the next run warned about it.
+        if (typeof webGPUSupportsCompute !== 'undefined' && !webGPUSupportsCompute &&
+            typeof isGpuOnlySystem === 'function' && isGpuOnlySystem(el.value)) continue;
         const saved = data.systems?.find(s => s.value === el.value);
         if (saved) el.checked = !!saved.checked;
     }
@@ -365,7 +422,11 @@ function applyWorkspace(data) {
         }
         ui.tthMinValue.textContent = Number(ui.tthMinSlider.value).toFixed(2); ui.tthMaxValue.textContent = Number(ui.tthMaxSlider.value).toFixed(2);
         if (typeof syncTthEntries === 'function') syncTthEntries();
-    } else if (xrdChart) { xrdChart.destroy(); xrdChart = null; }
+    } else {
+        if (xrdChart) { xrdChart.destroy(); xrdChart = null; }
+        // No pattern: the 2θ range goes back to its opening state (js/data/session.js).
+        if (typeof resetTthRangeControls === 'function') resetTthRangeControls();
+    }
     updatePeakTable(); updateSolutionsTable();
     applySolutionSelection(solutions[data.selected] || null);
     manualSGSelect.value = data.manualSetting || '';
@@ -387,22 +448,22 @@ function applyWorkspace(data) {
 const HISTORY_WARN_BYTES = BRUTUS_LIMITS.workspace.historyWarnBytes;
 const PROJECT_WARN_BYTES = BRUTUS_LIMITS.workspace.projectWarnBytes;
 let historyWarned = false;
+// workspaceHistoryBytes(workspaceHistory), kept up to date as runs are added,
+// pruned or loaded: measuring the whole history after every run meant a
+// JSON.stringify of up to 100 MB on the main thread each time.
+let workspaceHistorySize = 0;
 const formatMB = bytes => (bytes / (1024 * 1024)).toFixed(1) + ' MB';
 async function checkHistorySize() {
     if (historyWarned) return;
-    let bytes = workspaceHistoryBytes(workspaceHistory);
-    if (bytes <= HISTORY_WARN_BYTES) return;
+    if (workspaceHistorySize <= HISTORY_WARN_BYTES) return;
     historyWarned = true;
-    const prune = await showNotice('Large history', `The run history now takes about ${formatMB(bytes)}. A history this large can exhaust the browser's memory. Remove the oldest runs now (the most recent ones are kept)?`, { confirmLabel: 'Remove oldest', cancelLabel: 'Keep all' });
+    const prune = await showNotice('Large history', `The run history now takes about ${formatMB(workspaceHistorySize)}. A history this large can exhaust the browser's memory. Remove the oldest runs now (the most recent ones are kept)?`, { confirmLabel: 'Remove oldest', cancelLabel: 'Keep all' });
     if (!prune) return;
     // Drop the oldest runs until half the limit is left, always keeping the latest.
-    // Re-measured after each removal: a pattern shared with a later run stays.
-    while (workspaceHistory.length > 1 && bytes > HISTORY_WARN_BYTES / 2) {
-        workspaceHistory.shift();
-        bytes = workspaceHistoryBytes(workspaceHistory);
-    }
+    // A pattern shared with a later run stays.
+    workspaceHistorySize = pruneWorkspaceHistory(workspaceHistory, HISTORY_WARN_BYTES / 2);
     renderWorkspaceHistory();
-    appendWorkspaceLog(`History pruned to ${workspaceHistory.length} run(s), about ${formatMB(bytes)}.`);
+    appendWorkspaceLog(`History pruned to ${workspaceHistory.length} run(s), about ${formatMB(workspaceHistorySize)}.`);
 }
 function recordWorkspaceRun(indexing) {
     if (indexing && !workspaceRunStarted) {
@@ -410,14 +471,20 @@ function recordWorkspaceRun(indexing) {
         appendWorkspaceLog(`Indexing started: ${loadedFileName}`);
     } else if (!indexing && workspaceRunStarted) {
         const started = workspaceRunStarted; workspaceRunStarted = null;
+        // A Start that gave up before searching (its reason is already in the
+        // Log) is not a run: it used to add a copy of the unchanged session.
+        if (typeof indexingSearchStarted !== 'undefined' && indexingSearchStarted === false) return;
         // Capture after finalization and the last solutions-table update.
         queueMicrotask(() => {
-            // The pattern arrays are shared with the runs already recorded (same file, same numbers).
-            const pool = workspaceArrayPool(workspaceHistory.map(entry => entry.state));
-            workspaceHistory.push({ started, state: shareWorkspaceArrays(captureWorkspace(), pool) });
-            renderWorkspaceHistory();
-            checkHistorySize();
-            appendWorkspaceLog(`Indexing finished: ${solutions.length} solutions.`);
+            try {
+                // The pattern arrays are shared with the runs already recorded (same file, same numbers).
+                workspaceHistorySize += appendWorkspaceHistory(workspaceHistory, started, captureWorkspace());
+                renderWorkspaceHistory();
+                checkHistorySize().catch(error => showStatus(`Could not check the size of the run history: ${error.message}`, 'error'));
+                appendWorkspaceLog(`Indexing finished: ${solutions.length} solutions.`);
+            } catch (error) {
+                showStatus(`Could not record this run in History: ${error.message}`, 'error');
+            }
         });
     }
 }
@@ -434,7 +501,8 @@ function renderWorkspaceHistory() {
             if (isIndexing) return;
             guardSessionLoss('Restoring this run', () => {
                 if (isIndexing) return;
-                try { restoreWorkspace(workspaceHistory[index].state); }
+                // The entry this row shows, not whatever sits at its index by now.
+                try { restoreWorkspace(entry.state); }
                 catch (error) { showStatus(`Could not restore run: ${error.message}`, 'error'); return; }
                 appendWorkspaceLog(`Restored run from ${entry.started}.`);
             });
@@ -531,13 +599,22 @@ workspaceNode('workspace-views').addEventListener('keydown', e => {
 workspaceNode('menu-unload').addEventListener('click', openUnloadDialog);
 workspaceNode('save-project').addEventListener('click', async () => {
     if (isIndexing) { showStatus('Wait for indexing to finish before saving a project.'); return; }
-    const blob = new Blob([packWorkspaceProject(captureWorkspace(), workspaceHistory, workspaceLog)], { type: 'application/json' });
-    if (blob.size > PROJECT_WARN_BYTES && !await showNotice('Large project', `This project file will be ${formatMB(blob.size)} (more than ${formatMB(PROJECT_WARN_BYTES)}), mostly run history. Save it anyway?`, { confirmLabel: 'Save', cancelLabel: 'Cancel' })) return;
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a'); link.href = url;
-    link.download = (loadedFileName || 'untitled').replace(/\.[^.]+$/, '') + '.brutus';
-    link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
-    appendWorkspaceLog('Project saved.');
+    // A failure here used to be an unhandled rejection and nothing on screen.
+    // The likely one is the browser's limit on the length of one string, which
+    // a very long run history can pass ("Invalid string length").
+    try {
+        const blob = new Blob([packWorkspaceProject(captureWorkspace(), workspaceHistory, workspaceLog)], { type: 'application/json' });
+        if (blob.size > PROJECT_WARN_BYTES && !await showNotice('Large project', `This project file will be ${formatMB(blob.size)} (more than ${formatMB(PROJECT_WARN_BYTES)}), mostly run history. Save it anyway?`, { confirmLabel: 'Save', cancelLabel: 'Cancel' })) return;
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a'); link.href = url;
+        link.download = (loadedFileName || 'untitled').replace(/\.[^.]+$/, '') + '.brutus';
+        link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
+        appendWorkspaceLog('Project saved.');
+    } catch (error) {
+        showStatus(error instanceof RangeError
+            ? 'Could not save the project: it is too large for the browser to write as one file, mostly because of the run history.'
+            : `Could not save the project: ${error.message}`, 'error');
+    }
 });
 workspaceNode('open-project').addEventListener('click', () => {
     if (isIndexing) return;
@@ -547,8 +624,13 @@ workspaceNode('project-input').addEventListener('change', async e => {
     const file = e.target.files[0]; if (!file) return;
     const token = ++fileLoadToken;
     try {
+        // Past this the browser cannot hold the file as one string: say so,
+        // instead of its own "Invalid string length".
+        const maxMB = BRUTUS_LIMITS.workspace.projectMaxMB;
+        if (file.size > maxMB * 1024 * 1024) throw Error(`the file is ${formatMB(file.size)}; a project larger than ${maxMB} MB cannot be read by the browser.`);
         const project = JSON.parse(await file.text(), workspaceJsonReviver);
-        if (token !== fileLoadToken || isIndexing) return;
+        if (token !== fileLoadToken) return;   // superseded by a newer selection or an unload
+        if (isIndexing) { showStatus('Wait for indexing to finish before opening a project.'); return; }
         unpackWorkspaceProject(project);
         validateWorkspace(project.state);
         if (!Array.isArray(project.history) || !Array.isArray(project.log)) throw Error('Invalid project history.');
@@ -556,6 +638,7 @@ workspaceNode('project-input').addEventListener('change', async e => {
         if (!project.log.every(entry => entry && typeof entry.message === 'string' && Number.isFinite(Date.parse(entry.time)))) throw Error('Invalid project log.');
         restoreWorkspace(project.state);
         workspaceHistory = project.history;   // its runs already share the file's arrays
+        workspaceHistorySize = workspaceHistoryBytes(workspaceHistory);
         historyWarned = false;
         workspaceLog.splice(0, workspaceLog.length, ...project.log.slice(-BRUTUS_LIMITS.workspace.logEntries));
         renderWorkspaceHistory(); renderWorkspaceLog();
@@ -594,7 +677,10 @@ function renderSGBrowser() {
     }));
 }
 workspaceNode('browse-sg').addEventListener('click', () => {
-    if (!selectedSolution || !spaceGroupData) { showStatus('Select a solution first.'); return; }
+    if (!selectedSolution) { showStatus('Select a solution first.'); return; }
+    // Its own message: "Select a solution first" with a solution open sent
+    // the user looking for a mistake that was not theirs.
+    if (!spaceGroupData) { showStatus('The space-group database (sg_ops.json) is not loaded, so there is nothing to explore.', 'error'); return; }
     browserSetting = null; workspaceNode('sg-browser-apply').disabled = true;
     // The crystal system opens on that of the proposed cell (a value the list does not have leaves All systems).
     // A hexagonal cell opens on the whole hexagonal family: with "hexagonal"

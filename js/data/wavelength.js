@@ -327,6 +327,29 @@ const handleWavelengthPresetChange = (opts = {}) => {
         updatePeakTable();
     }
 };
+// Re-detection REPLACES pickedPeaks. Whatever changes the plotted data --
+// Ka2 stripping switched on or off, directly or through a preset or a typed
+// wavelength -- has to re-detect: the maxima move (doublet centroid to Ka1
+// line) together with the wavelength, so a hand-edited list cannot simply be
+// kept. It used to be replaced without a word, against the README's promise
+// that a radiation change keeps hand edits; now the user is asked first.
+// `proceed` runs at once (synchronously) when nothing hand-made would be lost;
+// on Cancel `revert` must put the control back exactly as it was.
+let peakRedetectAsking = false;
+const confirmPeakRedetect = (reason, proceed, revert) => {
+    if (peakRedetectAsking) return;   // one question at a time (a blur 'change' while it is open)
+    if (!peaksManuallyEdited || !pickedPeaks.length || typeof showNotice !== 'function') { proceed(); return; }
+    peakRedetectAsking = true;
+    showNotice('Re-detect the peaks?',
+        `${reason} The peaks have to be detected again, which replaces your hand-edited peak list. ` +
+        'Save the project first if you want to keep it.',
+        { confirmLabel: 'Re-detect', cancelLabel: 'Keep my peaks' })
+        .then(ok => { peakRedetectAsking = false; if (ok) proceed(); else revert(); });
+};
+// True while the plotted data are Ka2-stripped: switching stripping off then
+// changes them (debouncedUpdateAndRedraw sees the same thing as dataChanged).
+const workingDataStripped = () => !!(fullExperimentalData && fullExperimentalData.tth.length > 0 &&
+    workingExperimentalData !== fullExperimentalData);
 /**
  * Handles manual edits to the wavelength input field.
  * If the typed value differs from the currently-selected preset's expected
@@ -354,19 +377,47 @@ const handleWavelengthValueChange = () => {
 
     // Compare rounded to 5 dp, matching the precision at which we set preset values.
     if (Math.abs(typed - expected) > 5e-6) {
-        ui.wavelengthPreset.value = 'custom';
-        // Switching to custom disables Kα2 stripping because the preset no longer
-        // describes a Kα1/Kα_avg pair.
-        ui.stripKa2Checkbox.checked = false;
-        ui.stripKa2Checkbox.disabled = true;
-        debouncedUpdateAndRedraw();
-        recalculatePeakValues();
-        rebuildHklList();
-        updatePeakTable();
+        const toCustom = () => {
+            ui.wavelengthPreset.value = 'custom';
+            // Switching to custom disables Kα2 stripping because the preset no longer
+            // describes a Kα1/Kα_avg pair.
+            ui.stripKa2Checkbox.checked = false;
+            ui.stripKa2Checkbox.disabled = true;
+            debouncedUpdateAndRedraw();
+            recalculatePeakValues();
+            rebuildHklList();
+            updatePeakTable();
+        };
+        if (!(stripOn && workingDataStripped())) { toCustom(); return; }
+        // Un-stripping re-detects: ask first. Cancel puts back the value the
+        // preset and the Strip box had set, and every d computed meanwhile
+        // (the field's own 'change' handler runs while the question is open).
+        confirmPeakRedetect('A wavelength that matches no preset line switches Kα₂ stripping off, which changes the plotted data.',
+            toCustom, () => {
+                ui.wavelength.value = expected.toFixed(5);
+                if (ui.wavelength.dataset) ui.wavelength.dataset.lastValid = ui.wavelength.value;
+                recalculatePeakValues();
+                updatePeakTable();
+                if (xrdChart && typeof xAxisMode !== 'undefined' && (xAxisMode === 'd' || xAxisMode === 'q')) rebuildPlot(false);
+                else { rebuildHklList(); updateAllMarkers(); }
+                showStatus(`Hand-edited peaks kept: the wavelength is back to ${ui.wavelength.value} Å.`, 'info', 6000);
+            });
     }
 };
-// event listeners 
-ui.wavelengthPreset.addEventListener('change', handleWavelengthPresetChange);
+// event listeners
+// The preset a change replaces, so that Cancel can put it back: read when the
+// list takes focus (mouse and keyboard alike) and after every applied change.
+let presetBeforeChange = ui.wavelengthPreset.value;
+ui.wavelengthPreset.addEventListener('focus', () => { if (!peakRedetectAsking) presetBeforeChange = ui.wavelengthPreset.value; });
+ui.wavelengthPreset.addEventListener('change', () => {
+    const apply = () => { presetBeforeChange = ui.wavelengthPreset.value; handleWavelengthPresetChange(); };
+    // Every preset change switches stripping off; on stripped data that
+    // re-detects the peaks, so a hand-edited list is asked about first.
+    if (!(ui.stripKa2Checkbox.checked && workingDataStripped())) { apply(); return; }
+    const previous = presetBeforeChange;
+    confirmPeakRedetect('Changing the radiation switches Kα₂ stripping off, which changes the plotted data.',
+        apply, () => { ui.wavelengthPreset.value = previous; });
+});
 // Edits to the wavelength input auto-switch the preset to "custom" when the
 // typed value no longer matches the selected preset.
 const debouncedWavelengthChange = debounce(() => {

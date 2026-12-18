@@ -422,11 +422,16 @@
                 <p style="margin-top:0.75rem">
                 <code>index.html</code> loads <code>js/core/version.js</code> first, which defines <code>APP_VERSION</code>
                 and <code>APP_VERSION_QS</code> (<code>?v=&lt;version&gt;</code>), and the loader appends it to every script it runs.
+                The version file itself is never taken from the cache (it is fetched with a <code>?t=</code> query unique to each
+                load, so a stale copy cannot stamp the new build with the old number), and the other scripts start only once it
+                has loaded; if it fails, the start-up error banner says so.
                 The same query string is appended to everything the program loads itself: both workers (which
                 forward it to the crystallography files they import), the WGSL shaders and <code>sg_ops.json</code> &mdash; that
                 last one would otherwise be cached across a database rebuild and fail the operator check while the file on
                 disk was perfectly correct. The label at the bottom right of the window and the version line of the PDF report
-                show the same value. The page has to be served over HTTP (to fetch shaders and <code>sg_ops.json</code>).
+                show the same value. The page has to be served over HTTP (to fetch shaders and <code>sg_ops.json</code>); opened
+                as a file (<code>file://</code>), it says so and suggests a local server such as <code>python -m http.server</code>
+                in its folder, and the space-group analysis is disabled.
                 </p>
                 <p style="margin-top:0.75rem">
                 Deploy the matching HTML, JavaScript, shaders and <code>js/core/version.js</code> together, change <code>APP_VERSION</code> when
@@ -443,8 +448,10 @@
             <ol>
                 <li>
                     <strong>Load the data file.</strong>
-                    Choose <code>File &rarr; Load pattern&hellip;</code> (there is no drag-and-drop). Supported formats include <code>.xy</code>, <code>.xrdml</code>, <code>.brml</code> and <code>.xml</code> (Bruker DIFFRAC RawData; for a <code>.brml</code> with several scans the first is loaded), <code>.ras</code>, <code>.xra</code>, <code>.uxd</code>, <code>.udf</code>, GSAS <code>.esd</code>, FullProf free-format <code>.dat</code>, Powder CIF <code>.cif</code>, and plain text two-column data (scientific notation such as <code>1.000e+01</code>, the <code>numpy.savetxt</code> default, is read as data, not as a header).
-                    A file that cannot be read or parsed replaces nothing: the current pattern, peaks and solutions stay as they were.
+                    Choose <code>File &rarr; Load pattern&hellip;</code> (there is no drag-and-drop). Supported formats include <code>.xy</code>, <code>.xrdml</code>, <code>.brml</code> and <code>.xml</code> (Bruker DIFFRAC RawData; for a <code>.brml</code> with several scans the first is loaded), <code>.ras</code>, <code>.xra</code>, <code>.uxd</code>, <code>.udf</code>, GSAS <code>.esd</code> and FXYE (<code>.fxye</code>, <code>.fxy</code>), FullProf free-format <code>.dat</code>, Powder CIF <code>.cif</code>, and plain text two-column data in UTF-8 or UTF-16 (scientific notation such as <code>1.000e+01</code>, the <code>numpy.savetxt</code> default, is read as data, not as a header).
+                    A header wavelength may be written with a decimal point or comma, and is read in Å unless it says nm (or nanometres); a value with no unit that is no tube line in Å but would be one in nm is used as written, and a message says so.
+                    Points with a non-numeric value, points outside 0&ndash;180° 2&theta; and trailing zero-intensity points are skipped, and the messages after the load say how many.
+                    A file that cannot be read or parsed replaces nothing: the current pattern, peaks and solutions stay as they were. The same goes for a file with fewer than 3 valid points, and for a file still being read when an indexing run starts (load it again when the run ends).
                 </li>
                 <li>
                     <strong>Detect peaks.</strong>
@@ -458,7 +465,7 @@
                     <ul>
                         <li>Edit $2\theta$ positions for accuracy.</li>
                         <li>Delete spurious peaks (noise, impurities, and, if stripping is off, any Kα<sub>2</sub> peak that was <em>not</em> flagged). Keep the flagged (yellow) Kα<sub>2</sub> rows: they are already left out of indexing, and they are what marks their parents as Kα<sub>1</sub> lines.</li>
-                        <li>Add important missing peaks, e.g. low-angle reflections, using <code>Ctrl + Click</code> on the chart.</li>
+                        <li>Add important missing peaks, e.g. low-angle reflections, using <code>Ctrl + Click</code> (<code>Cmd + Click</code> on a Mac) on the chart.</li>
                     </ul>
                     A clean list of about 15–20 peaks, free of impurities at low angle, is ideal. The result of the indexing will depend only on the quality of the data.
                 </li>
@@ -517,9 +524,9 @@
                 <li><strong>About</strong> shows a summary of the program, its file formats and the workflow in the right panel (click it again to return to the plot). <strong>Help</strong> opens this guide in a new tab, in the same light or dark theme as the program.</li>
                 <li><strong>File</strong>: <code>Load pattern&hellip;</code>, <code>Export pattern&hellip;</code> (see <a href="#saving-data">Saving &amp; Converting Data</a>); <code>Open project&hellip;</code>, <code>Save project&hellip;</code> (a <code>.brutus</code> JSON file, see <a href="#projects">Projects</a>); <code>Unload pattern</code> (asks first when something would be lost).</li>
                 <li><strong>Solution</strong>: acts on the open solution; the whole menu is disabled while none is open. See <a href="#solution-menu">The Solution menu</a>.</li>
-                <li><strong>Report</strong> writes the PDF report: of the open solution only, or of every listed solution when none is open.</li>
+                <li><strong>Report</strong> writes the PDF report: of the open solution only, or of every listed solution when none is open. Cell volumes are printed with their standard deviation, and a copy of the program opened from disk gives its URL as &ldquo;(local copy)&rdquo; rather than a file path. One report is generated at a time: a second request made meanwhile, from any of the report commands, is refused with a message.</li>
                 <li><strong>Index</strong> starts the search. While a search runs it becomes a red <strong>Stop</strong> (Esc does the same) and keeps what was found. Until then it is disabled and its tooltip says why (<em>Need 4 more peaks</em>, a GPU limit, no data). During a run the left panel, the menus, Report, About, Panels and the theme switch are locked, and so are Ctrl+click on the plot and the keyboard shortcuts; the plot, Log and History stay readable.</li>
-                <li>The <strong>Dark</strong> switch changes the theme of the program, of its dialogs and of the plot (the choice is remembered, and shared with this guide).</li>
+                <li>The <strong>Dark</strong> switch changes the theme of the program, of its dialogs and of the plot (the choice is remembered, and shared with this guide). The remembered theme is applied before the page first appears, so a dark-theme window does not show the light page while the program loads.</li>
             </ul>
 
             <h3>Left panel</h3>
@@ -575,7 +582,9 @@
                         window is now stale; move any peak-finding slider to re-detect, which discards the edits.
                         The exception is a change made while Kα<sub>2</sub> stripping is on: a preset change, or a
                         typed value that turns the preset to Custom, switches stripping off, which changes the
-                        plotted data, so detection always re-runs.
+                        plotted data, so detection has to re-run. With a hand-edited list the program asks first;
+                        <em>Keep my peaks</em> undoes the change (the preset or the wavelength goes back to what it
+                        was) and leaves the list alone.
                     </div>
                 </li>
                 <li>
@@ -584,7 +593,7 @@
                 </li>
                 <li>
                     <strong>Peak table:</strong>
-                    Lists all detected peaks. The <code>2θ Obs (°)</code> column is directly editable for fine corrections. Selecting a peak position will mark the peak in the chart.
+                    Lists all detected peaks. The <code>2θ Obs (°)</code> column is directly editable for fine corrections (a decimal comma is accepted). A typed value that is not an angle between 0 and 180°, or that falls within the duplicate distance of another listed peak (the one Ctrl+click uses: the 2θ error, kept between 0.02 and 0.05°), is refused and the peak stays where it was. A peak moved that far or further, onto another line, takes its height from the data there, as Ctrl+click does; a small correction keeps the detected height. Selecting a peak position will mark the peak in the chart.
                     Suspected Kα<sub>2</sub> peaks (when stripping is off) are flagged with a yellow background and a ⚠ symbol.
                     Right-clicking a yellow row lets you manually confirm it as a genuine peak.
                     The Kα<sub>1</sub> parent of each flagged peak is numbered with a <code>*</code>; its <em>d</em>
@@ -664,7 +673,9 @@
                     level, the correct Kα<sub>1</sub>-only value.
                     <br><br>
                     Ticking it sets the wavelength to λ<sub>Kα1</sub> and re-detects the peaks on the stripped data,
-                    replacing the current peak list.
+                    replacing the current peak list; unticking it re-detects them on the restored doublet. When the
+                    list has been edited by hand, either way asks first, and <em>Keep my peaks</em> leaves the box,
+                    the wavelength and the data as they were.
                     The default is <strong>OFF</strong> (average Kα wavelength is used). It is the most accurate choice
                     whenever the doublet is resolved in your pattern: flagging the Kα<sub>2</sub> peaks instead covers only
                     the doublets it identifies &mdash; see <a href="#ka2-flagged">Flagged or stripped?</a>
@@ -722,7 +733,8 @@
                     cell carries an <strong>R</strong> badge in the solutions list, and its M(20) counts only the lines
                     an R lattice allows (see <a href="#r-lattice">R lattices in hexagonal axes</a>).
                     Without WebGPU, Cubic, Tetragonal and Hexagonal fall back to the CPU search <span class="tag-cpu">CPU</span>
-                    and the other three are disabled.
+                    and the other three are disabled; a project opened in such a browser leaves them unticked, even if it
+                    was saved with them checked.
                 </li>
             </ul>
 
@@ -810,7 +822,8 @@
                     In the PDF report, the <em>Indexing Parameters</em> are those of the last run, recorded when its search
                     started (radiation, wavelength, tolerances, 2&theta; range, peak-search settings, number of peaks used,
                     and the HKL, Depth, FoM Tolerance and Candidates values), not the controls as they stand when the report
-                    is written. If a setting or the peak list has been changed since, a line under the block says which:
+                    is written. If a setting or the peak list has been changed since (Kα<sub>2</sub> stripping included, and a
+                    peak list whose positions or Kα<sub>2</sub> flags were edited without changing its length), a line under the block says which:
                     the peak table and the calculated lines of the report are computed from the current values. With no run
                     on record the current settings are printed, and said to be. The Indexing Solutions Summary has one row per
                     system the run searched (not the checkboxes as they are when the report is made): HKL basis size, peaks
@@ -837,7 +850,7 @@
                     One accordion per solution found during the session, only one open at a time. The closed line shows the crystal system, the key cell parameters, the volume and M(20), then badges: <strong>R</strong> (rhombohedral lattice in hexagonal axes), <strong>&equiv;</strong> (see below), <strong>MC</strong> (cell polished by Refine), <strong>SG</strong> / <strong>SG?</strong> (refined under a Space Group MC class; <em>SG?</em> when its margin was not decisive), and the symbol of the space group attached to the solution (with <em>+n</em> when there are several). <code>Sort by</code> orders the list by M(20) (default, highest first), volume or crystal system, in either direction.
                 </li>
                 <li>
-                    <strong>An open solution</strong> lists its <em>Symmetry</em>, <em>Cell</em> (a, b, c, &alpha;, &beta;, &gamma;), <em>Volume</em>, <em>M(20)</em>, the refined <em>Zero</em> when there is one, the <em>Niggli</em> reduced cell (computed on the metric of the solved lattice, see <a href="#advanced-topics">Niggli Cell Reduction</a>) and its <em>Space groups</em>. A solution can hold <strong>several space groups</strong>: those chosen with Explore Space Group or reached with Convert, each with a radio button (the one selected is the one drawn as the <strong>Space group</strong> layer of the plot) and a &times; to remove it, and, below them, what Test Space Group proposed (the extinction class and its member groups, and whether the margin was decisive). Opening a solution also shows its Space group markers: those of the chosen group, or of the first group of the proposed class when none was chosen.
+                    <strong>An open solution</strong> lists its <em>Symmetry</em>, <em>Cell</em> (a, b, c, &alpha;, &beta;, &gamma;), <em>Volume</em> (with its standard deviation, like the cell parameters), <em>M(20)</em>, the refined <em>Zero</em> when there is one, the <em>Niggli</em> reduced cell (computed on the metric of the solved lattice, see <a href="#advanced-topics">Niggli Cell Reduction</a>) and its <em>Space groups</em>. A solution can hold <strong>several space groups</strong>: those chosen with Explore Space Group or reached with Convert, each with a radio button (the one selected is the one drawn as the <strong>Space group</strong> layer of the plot) and a &times; to remove it, and, below them, what Test Space Group proposed (the extinction class and its member groups, and whether the margin was decisive). Opening a solution also shows its Space group markers: those of the chosen group, or of the first group of the proposed class when none was chosen.
                 </li>
                 <li>
                     <strong>Selection.</strong>
@@ -866,7 +879,7 @@
                 The menu acts on the open solution and is disabled when none is open or a search is running.
             </p>
             <ul>
-                <li><strong>Refine:</strong> a Monte-Carlo search around the cell, constrained to its crystal system, with the zero error refined as an extra parameter when <em>Refine Zero Error</em> is on (<a href="#advanced-topics">Monte Carlo Cell Polish</a>). The result is added above its parent only if it improves M(20).</li>
+                <li><strong>Refine:</strong> a Monte-Carlo search around the cell, constrained to its crystal system, with the zero error refined as an extra parameter when <em>Refine Zero Error</em> is on (<a href="#advanced-topics">Monte Carlo Cell Polish</a>). The result is added above its parent only if it improves M(20); if an identical cell is already listed, that one is selected instead of adding a copy.</li>
                 <li><strong>Test Space Group:</strong> the Space Group MC (<a href="#space-group-mc">refining under each hypothesis</a>). <em>Add as solution</em> in its window adds the chosen class as a new solution, which then appears in the report.</li>
                 <li><strong>Convert&hellip;:</strong> carry the cell to a subgroup or a supergroup of its space group, see <a href="#sg-convert">Convert</a>.</li>
                 <li><strong>Explore Space Group&hellip;:</strong> the crystal-system filter opens on that of the cell; choose a space group by hand, see <a href="#sg-explore">Explore Space Group</a>.</li>
@@ -914,12 +927,12 @@
                 <li>
                     <strong>Chart interaction:</strong>
                     <ul>
-                        <li><strong>Zoom:</strong> Use the mouse wheel (it zooms both axes around the pointer) or click-and-drag across the chart to rectangle-select an area.</li>
+                        <li><strong>Zoom:</strong> Use the mouse wheel (it zooms both axes around the pointer) or click-and-drag across the chart to rectangle-select an area. A drag with <code>Ctrl</code> held zooms the same way and adds no peak.</li>
                         <li><strong>Pan:</strong> Hold <code>Alt</code> + click-and-drag across the chart.</li>
-                        <li><strong>Reset zoom:</strong> Press <code>Reset view</code> in the strip above the plot, or right-click anywhere on the chart.</li>
-                        <li><strong>Add peak manually:</strong> Hold <code>Ctrl</code> + click on the chart, or tick <code>Add peak</code> in the strip and click or tap (for touch screens). A click within the 2θ error of a listed peak is refused; <code>Shift</code> overrides.</li>
+                        <li><strong>Reset zoom:</strong> Press <code>Reset view</code> in the strip above the plot, or right-click anywhere on the chart. A right-click with <code>Ctrl</code> held does not reset it (on a Mac, <code>Ctrl + Click</code> is the right-click).</li>
+                        <li><strong>Add peak manually:</strong> Hold <code>Ctrl</code> (<code>Cmd</code> on a Mac) + click on the chart, or tick <code>Add peak</code> in the strip and click or tap (for touch screens). A click within the 2θ error of a listed peak is refused; <code>Shift</code> overrides.</li>
                         <li><strong>Touch screens:</strong> <code>Pan</code> in the strip makes a plain drag move the view; <code>Reset view</code> restores it. Zooming and panning out stop at the full view.</li>
-                        <li><strong>Add peak at exact cursor position:</strong> Hold <code>Ctrl + Shift</code> + click (ignores snapping).</li>
+                        <li><strong>Add peak at exact cursor position:</strong> Hold <code>Ctrl + Shift</code> (<code>Cmd + Shift</code> on a Mac) + click (ignores snapping).</li>
                     </ul>
                 </li>
                 <li>
@@ -995,8 +1008,9 @@
                 Loading replaces the session only once the new file has been read, parsed and checked. A file that
                 fails at any of those steps leaves everything as it was &mdash; pattern, peaks, solutions and the
                 accordion's title &mdash; and reports the error, so <code>Export pattern</code> can never write the previous data
-                under the new file's name. The file picker is re-armed every time, so the same file can be chosen
-                again after you have fixed it.
+                under the new file's name. A file with fewer than 3 valid points is refused the same way, and so is a
+                file that was still being read when an indexing run started (load it again when the run ends). The file
+                picker is re-armed every time, so the same file can be chosen again after you have fixed it.
             </p>
 
             <h3>A note on <code>.dat</code></h3>
@@ -1048,7 +1062,10 @@
                 The plain-text column formats store an explicit 2θ value for every point, so they preserve a
                 non-uniform scan faithfully. The instrument formats are written with the angle of every point as
                 well whenever the loaded scan is not evenly spaced (an XRDML position list, UXD 2&theta;&ndash;count pairs,
-                GSAS FXYE records), so no format moves a point.
+                GSAS FXYE records), so no format moves a point. A GSAS export of an uneven scan is FXYE, and is saved as
+                <code>.fxye</code> rather than <code>.esd</code>, so that a reader going by the extension does not take it for
+                (Y,&nbsp;&sigma;) pairs. XY, CSV and DAT write 2&theta; to six decimals and intensities to ten significant
+                figures, the precision held since loading, so normalised or small-unit data keep their digits.
             </p>
             <table style="margin-top:0.75rem; border-collapse:collapse; font-size:0.92em;">
                 <tr style="border-bottom:1px solid #bbb;">
@@ -1063,17 +1080,17 @@
                 <tr><td>Panalytical XRDML</td><td><code>.xrdml</code></td><td>yes</td><td>per-point 2θ if uneven</td></tr>
                 <tr><td>Bruker RawData XML</td><td><code>.xml</code></td><td>yes</td><td>per-point 2θ</td></tr>
                 <tr><td>Bruker UXD</td><td><code>.uxd</code></td><td>yes</td><td>per-point 2θ if uneven</td></tr>
-                <tr><td>GSAS ESD</td><td><code>.esd</code></td><td>no</td><td>per-point 2θ if uneven</td></tr>
+                <tr><td>GSAS ESD (FXYE if uneven)</td><td><code>.esd</code> (<code>.fxye</code>)</td><td>no</td><td>per-point 2θ if uneven</td></tr>
                 <tr><td>Powder CIF (pdCIF)</td><td><code>.cif</code></td><td>yes</td><td>per-point 2θ</td></tr>
             </table>
             <p style="margin-top:0.6rem;">
-                <strong>Exporting to pdCIF:</strong> While <code>Export pattern</code> exports the current view of the pattern, you can also export a complete <strong>Powder CIF (pdCIF)</strong> directly from a solved cell. Open the solution and choose <strong>Solution &rarr; Export pdCIF</strong>. This saves the unstripped raw data within your indexed 2θ range, the refined unit cell, the applied zero offset (mapped safely to <code>_pd_calib_2theta_offset</code>), the wavelength (including Kα<sub>1</sub>/Kα<sub>2</sub> doublet ratios), and the space group in a standard format ready for deposition or Rietveld refinement. The space group written is the one drawn on the plot (the one most recently chosen for the solution, with an H&ndash;M symbol), and any others the solution holds are listed in a comment; a converted subgroup that could not be named, or a bare extinction class, is not a single space group and is left as <code>?</code> with the details in the comments.
+                <strong>Exporting to pdCIF:</strong> While <code>Export pattern</code> exports the current view of the pattern, you can also export a complete <strong>Powder CIF (pdCIF)</strong> directly from a solved cell. Open the solution and choose <strong>Solution &rarr; Export pdCIF</strong>. This saves the unstripped raw data within your indexed 2θ range, the refined unit cell (each parameter and the volume with its standard uncertainty), the applied zero offset (mapped safely to <code>_pd_calib_2theta_offset</code>), the wavelength (including Kα<sub>1</sub>/Kα<sub>2</sub> doublet ratios), and the space group in a standard format ready for deposition or Rietveld refinement. The space group written is the one drawn on the plot (the one most recently chosen for the solution, with an H&ndash;M symbol), and any others the solution holds are listed in a comment; a converted subgroup that could not be named, or a bare extinction class, is not a single space group and is left as <code>?</code> with the details in the comments. When the group comes from a Test Space Group result that was not decisive &mdash; a margin below the threshold, or none at all (a falsified class, or one no other class was refined as far as) &mdash; a comment says <code>NOT DECISIVE</code> and why, and so does the message after the export.
             </p>
             <p style="margin-top:0.6rem;">
                 For the formats that record a wavelength, the value written is the one in the
                 <code>Wavelength (Å)</code> box, and the dialog shows it before you save. With a Kα-average preset
                 and stripping off, the pattern still holds the doublet, so the file records both lines and their
-                ratio instead, and loading it back restores the same preset. The default file name
+                ratio instead (the dialog then shows those), and loading it back restores the same preset. The default file name
                 is taken from the loaded file; change it in the browser's save dialog if you want.
             </p>
             <p style="margin-top:0.6rem;">
@@ -1272,7 +1289,7 @@
                 The last row shows the limit of flagging. Its 111 peak is a resolved Kα<sub>1</sub> line whose
                 Kα<sub>2</sub> shoulder the peak finder did not pick, so nothing marks it as Kα<sub>1</sub> and it
                 stays at λ<sub>avg</sub>. It stands out as the one misfit, and M(20) falls. Adding the missed shoulder with <code>Ctrl + Click</code>
-                (<code>Snap</code> off) lets the pair be recognised: $a$ = 5.4309&nbsp;Å, M(20) 4148. A partly
+                (<code>Cmd + Click</code> on a Mac; <code>Snap</code> off) lets the pair be recognised: $a$ = 5.4309&nbsp;Å, M(20) 4148. A partly
                 resolved peak, whose maximum sits between the two lines, has no single right wavelength at all.
                 <br><br>
                 <strong>So:</strong> strip Kα<sub>2</sub> whenever the doublet is resolved &mdash; it is the most
@@ -1686,8 +1703,13 @@
                     matches at zero, and those alone would give a wrong first estimate.</li>
                 <li><strong>Round 2:</strong> Peak assignment is repeated, this time correcting the observed $Q$ values by
                     $\Delta_{zero}^{(1)}$ when its magnitude exceeds $10^{-4}$ degrees. The LS system
-                    is solved again on that pairing. If this second fit fails, the first fit is retained.</li>
+                    is solved again on that pairing. If this second fit fails, or pairs fewer peaks than the first, the first fit is retained.</li>
             </ol>
+            <p>
+                A fitted zero larger than 1° in magnitude (the bound Refine MC applies) rejects the cell: a shift that
+                large is a lattice misfit absorbed by the zero column, not a misaligned instrument. The swap search
+                applies the same bound to the cells it refits.
+            </p>
             <p>
                 With zero refinement disabled, only one pairing/fit is performed and no fitted zero
                 correction is attached. With it enabled, the same up-to-two-round strategy applies to every system,
@@ -1744,10 +1766,16 @@
                 <li><strong>Orthorhombic:</strong> Diagonal terms $\sigma_a, \sigma_b, \sigma_c$ analogously.</li>
                 <li><strong>Monoclinic:</strong> A numerical Jacobian of $(a, b, c, \beta)$ with respect to the fitted parameters,
                     with the full covariance matrix (off-diagonal terms included). $\beta$ is differentiated before it is
-                    folded to its obtuse value, so the fold at 90° does not erase the derivative.</li>
+                    folded to its obtuse value, so the fold at 90° does not erase the derivative. The step is
+                    $10^{-5}$ &times; the largest fitted cell parameter, so a near-zero off-diagonal term is not
+                    stepped below machine precision.</li>
                 <li><strong>Triclinic:</strong> A full numerical Jacobian $\partial(\text{cell})/\partial(\text{fit params})$
-                    via central finite differences (adaptive step size $\approx 10^{-5}$ relative), propagated
+                    via central finite differences (step $10^{-5}$ &times; the largest fitted cell parameter, so a
+                    near-zero off-diagonal term is not stepped below machine precision), propagated
                     as $\sigma_{x_i}^2 = \sum_{j,k} J_{ij} V_{jk} J_{ik}$.</li>
+                <li><strong>Volume:</strong> $\sigma_V$ from a numerical Jacobian of $V$ with respect to the fitted cell
+                    parameters and the full covariance matrix, in every system, so the correlations between the
+                    parameters are carried. An R lattice uses its hexagonal cell.</li>
                 <li><strong>Zero correction:</strong> $\sigma_{zero} = \sqrt{|V_{zz}|} \times (180/\pi)$, appended to the
                     errors regardless of system.</li>
             </ul>
@@ -1970,8 +1998,8 @@
             <ol>
                 <li><strong>Candidate buffer, per system.</strong> The GPU search of each system stores at most <code>Candidate buffer (×1000)</code> candidate cells (default 100, i.e. 100,000; the buffer starts empty for every system). When it fills, that system&rsquo;s search ends early and the run moves on, so a system cannot take space from another here; the Log and the status line say when a buffer filled and how much of the search was done.</li>
                 <li><strong>Acceptance.</strong> A candidate is refined on the CPU and enters the list only if its M(20) is above 2.0 (and, with the impurity allowance, if at most that many of the peaks scored are unindexed). A cell already in the list (same cell, same input data) is not added twice; the better copy is kept.</li>
-                <li><strong>Working list.</strong> When the list passes 500 entries it is cut to 400: each system present keeps its best 400/<em>n</em> cells (<em>n</em> systems present, e.g. 133 each for three), and the other places go to the best remaining cells by M(20). The Solutions tab shows at most 50 rows while the run goes on.</li>
-                <li><strong>Final sieve</strong> (<code>applyFinalSieve</code>, <a href="#final-sieve">described below</a>), at the end of the run, over the list including the solutions of earlier runs of the session: equivalent descriptions of one lattice are merged first, which removes most of the duplicates a system produces.</li>
+                <li><strong>Working list.</strong> When the list passes 500 entries the cells of the run in progress are cut to 400: each system present keeps its best 400/<em>n</em> cells (<em>n</em> systems present, e.g. 133 each for three), and the other places go to the best remaining cells by M(20). Cells of earlier runs are not touched until the run ends, since their M(20) was computed on other data. The Solutions tab shows at most 50 rows while the run goes on.</li>
+                <li><strong>Final sieve</strong> (<code>applyFinalSieve</code>, <a href="#final-sieve">described below</a>), at the end of the run, over the list including the solutions of earlier runs of the session: equivalent descriptions of one lattice are merged first, which removes most of the duplicates a system produces. Cells with no valid volume or M(20) cannot be ranked and are removed here; the closing message and the Log say how many.</li>
                 <li><strong>Final cap: 50 solutions.</strong> Each system present keeps its best 50/<em>n</em> cells (for example 16 each for three systems, 8 for six); the places a system does not fill go to the best remaining cells by M(20). The two cells of an &equiv; pair are kept together, so the list can exceed 50 by a few. The Log gives the number of solutions per system after the sieve.</li>
             </ol>
             <p>
@@ -2073,7 +2101,8 @@
                 For each promising candidate, Brutus performs the weighted least-squares refinement
                 described in the <a href="#refinement">Refinement section</a>: one pairing/fit with fixed zero,
                 or up to two when zero refinement is enabled. The resulting cell parameters are
-                reported with standard deviations propagated from the covariance matrix.
+                reported with standard deviations propagated from the covariance matrix, and so is the volume:
+                the <em>Volume</em> row of an open solution shows its standard deviation ($\sigma_V$).
             </p>
             <p>
                 When <code>Refine Zero Error</code> is enabled, the reported zero correction ($\Delta_{zero}$)
@@ -2963,9 +2992,10 @@
             </ol>
             <p>
                 The <em>impurity peaks</em> setting is spent here too, on the <em>least</em> believable
-                unexplained peaks first &mdash; weakest relative intensity before anything else, and
-                violations before unindexed peaks, since a foreign phase that merely adds an unindexable line
-                falsifies nothing and needs no forgiving. The previous behaviour subtracted the allowance from
+                unexplained peaks first: hard violations, then soft ones (Kα<sub>2</sub>, weak, ambiguous),
+                then unindexed peaks, and within each kind the weakest relative intensity first. Hard violations
+                come first because only they falsify a class: a soft violation never does, and a foreign phase
+                that merely adds an unindexable line falsifies nothing either. The previous behaviour subtracted the allowance from
                 the raw violation count, which let a class buy forgiveness for the strongest peak in the
                 pattern.
             </p>
@@ -3164,6 +3194,13 @@
                 range too short, or the pattern genuinely contains foreign lines and the impurity allowance
                 needs raising.
             </p>
+            <p>
+                Two cases have <strong>no margin</strong>, and neither is ever called decisive. A falsified class
+                never carries one, even when no class survives and the falsified rows are all there is to compare.
+                And when no other surviving class was refined as far as the leader (with <em>Refine top</em> set to
+                1, for example), there is no comparable runner-up: the status line says that no margin can be
+                stated and suggests raising <em>Refine top</em> to compare it with others.
+            </p>
 
             <h5>A worked reading</h5>
             <p>
@@ -3216,8 +3253,12 @@
                 </tbody>
             </table>
             <p>
-                Progress is reported per class and the run can be stopped at any point with the same button
-                (rows already scored are kept). K&alpha;<sub>2</sub>-suspect peaks are excluded from the scan
+                Progress is reported per class and the run can be stopped with the same button, which reads
+                <strong>Stop after this class</strong> during the run: each class is scored in one piece, so
+                the stop takes effect between classes (rows already scored are kept). A triclinic cell is not
+                scanned at all: P1 and P-1 forbid no reflection, so there is a single class and nothing to
+                compare it with; the dialog says so and points to <em>Explore Space Group</em> for choosing a
+                symbol. K&alpha;<sub>2</sub>-suspect peaks are excluded from the scan
                 exactly as they are from indexing &mdash; a ghost sitting a few hundredths of a degree off its
                 parent is precisely the sort of peak that lands on a forbidden line and manufactures a
                 violation against the correct rule set.
@@ -3395,13 +3436,13 @@
                 Brutus holds cells, not atoms, so only the cell and the group are converted; nothing else is moved or merged.
             </p>
             <ol>
-                <li><strong>Current space group.</strong> The group in which the cell axes are expressed. The dialog starts from the group chosen for the solution, else from the first group of the class that Test Space Group proposed, else from the first setting of the cell&rsquo;s crystal system; the filter narrows the list. The conversion is only meaningful if the cell axes really are those of this setting.</li>
+                <li><strong>Current space group.</strong> The group in which the cell axes are expressed. The dialog starts from the group chosen for the solution, else from the first group of the class that Test Space Group proposed, else from the first setting of the cell&rsquo;s crystal system; the filter narrows the list. The conversion is only meaningful if the cell axes really are those of this setting, so the list offers only settings written for the axes Brutus produces: b-unique monoclinic, and R groups in hexagonal axes.</li>
                 <li><strong>Maximal subgroups.</strong> The list comes from the operators of the group (<code>js/convert/sg_subgroups.js</code>, after International Tables A1 and the Bilbao SUBGROUPGRAPH): <em>translationengleiche</em> (t) subgroups keep the lattice and lose point-group operators, <em>klassengleiche</em> (k) subgroups keep the point group and lose lattice translations (index 2, 3 or 4, so their cell is larger). Each row gives the relation and index, the group, the new axes (a&prime;, b&prime;, c&prime;) in terms of the old ones, the new cell and its volume. Conjugate subgroups with the same name, index and cell are listed once, as <em>&times;n equivalent</em>.</li>
-                <li><strong>Naming.</strong> The operators alone give a subgroup, not its name. Brutus looks for a setting of <code>sg_ops.json</code> with the same number of operators and the same number of rotations, and tries changes of basis (the unimodular matrices with entries &minus;1, 0, 1, and those combined with the centring conversions) and origin shifts (eighths and twelfths of a cell edge) until the operators coincide (<code>SGConvert.findTransforms</code>). Three things keep this short. The lattice basis of each subgroup is first replaced by its Niggli-reduced one: the basis the enumeration produces is correct but, for a centred parent, as oblique as a basis can be, and no small matrix leads from it to a standard setting (every subgroup of an R group but one used to go unnamed for that reason). A setting is tried only if its <em>fingerprint</em> matches the subgroup&rsquo;s &mdash; for each rotation its trace, its determinant and whether the group holds it without a screw or glide part, none of which a change of axes or origin can alter. And before any origin shift is tried, the screw or glide part of each operator is compared, which is the same at every origin. The t subgroups are named first. The search runs in the background, rows are named as they are found (a fraction of a second for most groups), and it stops after 30 s as a safeguard; a row left <em>not named</em> can still be used, and then carries a label such as <em>subgroup (klassengleiche, index 3) of &hellip;</em> with no symbol.</li>
+                <li><strong>Naming.</strong> The operators alone give a subgroup, not its name. Brutus looks for a setting of <code>sg_ops.json</code> with the same number of operators and the same number of rotations, and tries changes of basis (the unimodular matrices with entries &minus;1, 0, 1, and those combined with the centring conversions) and origin shifts (eighths and twelfths of a cell edge) until the operators coincide (<code>SGConvert.findTransforms</code>). Three things keep this short. The lattice basis of each subgroup is first replaced by its Niggli-reduced one: the basis the enumeration produces is correct but, for a centred parent, as oblique as a basis can be, and no small matrix leads from it to a standard setting (every subgroup of an R group but one used to go unnamed for that reason). A setting is tried only if its <em>fingerprint</em> matches the subgroup&rsquo;s &mdash; for each rotation its trace, its determinant and whether the group holds it without a screw or glide part, none of which a change of axes or origin can alter. And before any origin shift is tried, the screw or glide part of each operator is compared, which is the same at every origin. The t subgroups are named first. The search runs in the background, rows are named as they are found (a fraction of a second for most groups), and it stops after 30 s as a safeguard; <em>Add as solution</em> waits until the naming is done, so a row is never added unnamed while its name is still coming. A row left <em>not named</em> when the search ends can still be used, and then carries a label such as <em>subgroup (klassengleiche, index 3) of &hellip;</em> with no symbol.</li>
                 <li><strong>Another group.</strong> Choose any setting as the target; the dialog lists up to eight changes of axes (and origin) that make it a subgroup, a supergroup or the same group as the current one, the same group in the same volume first. The lattices must be related, not only the operators: a cell of half the volume is never offered as the &ldquo;same&rdquo; group, and a supergroup is offered only when the metric of the cell has its symmetry.</li>
             </ol>
             <p>
-                <strong>The new solution</strong> takes the transformed cell (a&prime;, b&prime;, c&prime;, &alpha;&prime;, &beta;&prime;, &gamma;&prime; from the metric, <em>G&prime; = P<sup>T</sup> G P</em>), its volume, and the group as its space group. Its crystal system is worked out from the metric (lengths within 0.4&nbsp;%, angles within 0.12&deg;), not taken from the group, and a monoclinic cell with a unique axis other than b is therefore listed as triclinic. Its <strong>M(20) is the parent&rsquo;s and is not recomputed</strong>: for an index above 1 the new cell has more lines than the parent, so its true M(20) would be lower. The solution records what it came from (<code>convertedFrom</code>), the report says so, and the Log and a message state it.
+                <strong>The new solution</strong> takes the transformed cell (a&prime;, b&prime;, c&prime;, &alpha;&prime;, &beta;&prime;, &gamma;&prime; from the metric, <em>G&prime; = P<sup>T</sup> G P</em>), its volume, and the group as its space group. Its crystal system is worked out from the metric (lengths within 0.4&nbsp;%, angles within 0.12&deg;), not taken from the group, and a monoclinic cell with a unique axis other than b is therefore listed as triclinic. A cell converted to an R group in hexagonal axes ($R\bar{3}$, $R32$ or $R3c$ from $R\bar{3}c$, for example) keeps the <a href="#r-lattice">R flag</a>, with its R line list and badge; any other result is primitive. Its <strong>M(20) is the parent&rsquo;s and is not recomputed</strong>: for an index above 1 the new cell has more lines than the parent, so its true M(20) would be lower. The solution records what it came from (<code>convertedFrom</code>), the report says so, and the Log and a message state it.
             </p>
 
             <h3 id="projects">Projects</h3>
@@ -3425,7 +3466,8 @@
             <ul>
                 <li>the <strong>class</strong> (extinction symbol) and every space group it contains;</li>
                 <li>the <strong>reflection conditions</strong> that define it;</li>
-                <li>the <strong>margin</strong> over the runner-up, in nats and as approximate odds;</li>
+                <li>the <strong>margin</strong> over the runner-up, in nats and as approximate odds, or the reason
+                    there is none;</li>
                 <li>the <strong>evidence</strong>: clean absences out of informative ones, hard and soft
                     violations, unindexed peaks;</li>
                 <li>the <strong>method</strong>: whether absences were weighted per reflection (Wilson
@@ -3433,7 +3475,8 @@
                     Monte-Carlo pass or by stage-1 least squares only.</li>
             </ul>
             <p>
-                Two cases are called out rather than smoothed over. A margin below the 2.3-nat threshold prints
+                Two cases are called out rather than smoothed over. A margin below the 2.3-nat threshold, or no
+                margin at all (a falsified class, or one that no other class was refined as far as), prints
                 as <strong>NOT DECISIVE</strong>, in warning colour, stating that the cell is refined
                 <em>under</em> the hypothesis rather than proof of it &mdash; a bold class name at the top of a
                 page is read as an answer, and when the run ended in a tie it is not one. A stage-1 row says so
@@ -3754,7 +3797,8 @@
                 so the result's M(20) is directly comparable with its parent's; the space-group analysis of the result
                 still sees the suspects, as soft evidence. With <code>Refine Zero Error</code> on, the zero error
                 walks in steps of about 0.01° within &plusmn;0.2° of the <em>parent's</em> refined zero (so a parent with a larger zero error is not pinned at a bound). With it off, the parent's zero is held fixed &mdash; it is part of the cell, not dropped. A result is added, directly above its parent, only if it beats
-                the parent's M(20).
+                the parent's M(20). The walk is deterministic (fixed seeds), so running it again on the same cell and peaks finds the
+                same result: when an identical cell is already listed, that solution is selected instead of being added a second time.
             </p>
             <p>
                 The same walk is reused, under a restricted line list, by

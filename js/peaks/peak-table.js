@@ -69,27 +69,67 @@ const restorePeakTableFocus = (rowIndex) => setTimeout(() => {
     const target = row && row.querySelector('.peak-tth-input');
     if (target && !target.disabled) target.focus();
 }, 0);
+// Every hand edit of the list goes through here: it marks the list as curated
+// and drops a re-detection still pending from a range or wavelength change,
+// which would otherwise fire within its 250 ms and replace the edit.
+const markPeaksEdited = () => {
+    peaksManuallyEdited = true;
+    if (typeof cancelPendingFindPeaks === 'function') cancelPendingFindPeaks();
+};
+// The peak list as indexing sees it -- positions and Ka2 exclusions -- in one
+// string. Kept with the last run (lastRunParameters.peakList, run.js) so the
+// report can say the list was edited since, even when the count is the same.
+const peakListFingerprint = () =>
+    pickedPeaks.map(p => `${Number(p.tth).toFixed(4)}${p.ka2Suspect ? 's' : ''}`).join(',');
+// Two peaks closer than this are one line listed twice (both would go to
+// indexing). Shared by Ctrl+click on the plot and 2θ edits in the table.
+const peakTooCloseDeg = () => {
+    const tthErr = typeof getTthError === 'function' ? getTthError() : 0.02;
+    return Math.min(0.05, Math.max(0.02, tthErr));
+};
 ui.peakListBody.addEventListener('change', (e) => {
     if (isIndexing) return;
     if (e.target.classList.contains('peak-tth-input')) {
-        const index = parseInt(e.target.dataset.index, 10); 
-        let tth = parseFloat(String(e.target.value).replace(',', '.')); 
-        
-        // Explicitly check for NaN or non-finite numbers before clamping
+        const index = parseInt(e.target.dataset.index, 10);
+        const old = pickedPeaks[index];
+        if (!old) return;
+        // Number(), not parseFloat: "12.3abc" is a typing slip, not 12.3.
+        const tth = Number(String(e.target.value).trim().replace(',', '.'));
+        // A refused value leaves the list untouched (not even marked as
+        // edited) and the cell shows the peak's position again.
+        const refuse = (message) => {
+            e.target.value = old.tth.toFixed(4);
+            showStatus(message, 'info', 6000);
+        };
         // 2θ must lie in (0, 180): beyond that d is non-physical, and a saved
         // project holding such a peak is refused by validateWorkspace.
-        if (!isFinite(tth) || tth <= 1e-4 || tth >= 180) {
-            // Fallback to the existing value if invalid, or a safe default
-            tth = pickedPeaks[index]?.tth || 1.0; 
+        if (!Number.isFinite(tth) || tth <= 1e-4 || tth >= 180) {
+            refuse('Not a 2θ angle between 0 and 180°: the peak was left where it was.');
+            return;
         }
-        
-        e.target.value = tth.toFixed(4); 
-        const wasUserConfirmed = !!pickedPeaks[index]?.userConfirmedReal;
-        const existingHeight = pickedPeaks[index]?.height; 
-        
-        const editedPeak = { tth, d: 0, q: 0, height: existingHeight, userConfirmedReal: wasUserConfirmed };
+        // The duplicate rule of Ctrl+click: a typed position on top of another
+        // peak would send one line to indexing twice.
+        const tooClose = peakTooCloseDeg();
+        const near = pickedPeaks.findIndex((p, i) => i !== index && Math.abs(p.tth - tth) < tooClose);
+        if (near !== -1) {
+            refuse(`A peak is already listed at ${pickedPeaks[near].tth.toFixed(3)}°: the edit was not applied. ` +
+                   'Delete one of the two, or Shift+Ctrl+click on the plot to add a close one regardless.');
+            return;
+        }
+
+        e.target.value = tth.toFixed(4);
+        const wasUserConfirmed = !!old.userConfirmedReal;
+        // A peak moved onto another line takes that line's height, read from
+        // the data as Ctrl+click does (netHeightAt, js/chart/interaction.js):
+        // the Ka2 ratio test and the space-group weighting compare heights. A
+        // small correction keeps the detected height, a better estimate of
+        // the same line than one noisy point.
+        const moved = Math.abs(tth - old.tth) >= tooClose;
+        const height = moved && typeof netHeightAt === 'function' ? netHeightAt(tth, old.height) : old.height;
+
+        const editedPeak = { tth, d: 0, q: 0, height, userConfirmedReal: wasUserConfirmed };
         pickedPeaks[index] = editedPeak;
-        peaksManuallyEdited = true;
+        markPeaksEdited();
         pickedPeaks.sort((a, b) => a.tth - b.tth);
         if (selectedPeakIndex === index) {
             selectedPeakIndex = pickedPeaks.indexOf(editedPeak);
@@ -107,7 +147,7 @@ ui.peakListBody.addEventListener('change', (e) => {
         const peak = pickedPeaks[index];
         if (!peak) return;
         peak.userConfirmedReal = !peak.userConfirmedReal;
-        peaksManuallyEdited = true;
+        markPeaksEdited();
         recalculatePeakValues();
         updatePeakTable();
         updateStartIndexingButtonState();
@@ -117,7 +157,7 @@ ui.peakListBody.addEventListener('change', (e) => {
     if (e.target.classList.contains('delete-peak-btn')) {
         const index = parseInt(e.target.dataset.index);
         pickedPeaks.splice(index, 1);
-        peaksManuallyEdited = true;
+        markPeaksEdited();
         
         if (selectedPeakIndex !== null) {
             if (index === selectedPeakIndex) {
@@ -143,7 +183,7 @@ ui.peakListBody.addEventListener('contextmenu', (e) => {
     if (idx < 0 || !pickedPeaks[idx]) return;
     // User explicitly says: not a Ka2 ghost — keep as real.
     pickedPeaks[idx].userConfirmedReal = true;
-    peaksManuallyEdited = true;
+    markPeaksEdited();
     // Recompute flags + d/q. The previous parent of this peak may lose
     // its hasKa2Child status (and revert from λ_Ka1 to user λ for d).
     recalculatePeakValues();

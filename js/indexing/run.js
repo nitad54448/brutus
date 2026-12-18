@@ -225,6 +225,7 @@ const runPool = refinementPool;
 runPool.setHandlers(
     sol => { if (isCurrentRun()) handleNewSolution(sol, mySessionToken, fitContext); }, failRun);
 indexingStartTime = performance.now();
+indexingSearchStarted = false;   // not a History run until the search begins (js/core/state.js)
 setUIState(true); // Lock startup before the first await.
 try {
 let webgpuEngine = null;
@@ -302,6 +303,7 @@ updateAllMarkers();
 showStatus(`Indexing started...`, 'info');
 // The search starts here: from now on a Stop finalizes what was found.
 pendingProvenanceRestore = null;
+indexingSearchStarted = true;
 
 indexingStartTime = performance.now();
 lastSystemSearchStats = systemsToSearch.map(s => ({
@@ -362,7 +364,11 @@ const baseParams = {
         tthMin: tthMinVal,
         tthMax: tthMaxVal,
         peaksUsed: filteredPeaks.length,
-        peaksPicked: pickedPeaks.length
+        peaksPicked: pickedPeaks.length,
+        // Positions and Ka2 flags of the list searched (js/peaks/peak-table.js):
+        // the report tells a moved or replaced peak from an unchanged list,
+        // which the count alone cannot.
+        peakList: typeof peakListFingerprint === 'function' ? peakListFingerprint() : null
     };
 }
 // Stable data provenance: repeated searches on identical inputs can share
@@ -381,6 +387,10 @@ taskTotals = new Array(totalTasks).fill(0);
 // weighted by their planned trials (the numbers the parameter panel shows);
 // a run with CPU tasks, whose totals are not known in advance, keeps equal
 // shares.
+// Declared here, ABOVE planTaskWeights, which reads qObsArray: declared after
+// it (where the GPU block fills them in), any progress update that ran first
+// would have hit the temporal dead zone and thrown a ReferenceError.
+let qTolerancesArray, qObsArray;
 let taskWeights = null;
 const planTaskWeights = () => {
     if (taskWeights) return taskWeights;
@@ -443,8 +453,7 @@ const getGpuProgressCallback = (systemName, absoluteTaskIndex) => {
 
 const taskPromises = [];
 
-// GPU
-let qTolerancesArray, qObsArray;
+// GPU (qTolerancesArray and qObsArray are declared above planTaskWeights)
 if (webgpuSystems.length > 0) {
     // Ka1 lines (p.lambda) enter at their 2-theta for this wavelength -- see
     // peaksAtWavelength in js/crystallography/fit.js.
@@ -553,11 +562,9 @@ if (workerSystems.length > 0) {
                     taskProgress[absoluteTaskIndex] = payload;
                     updateProgressBar();
                 } else if (type === 'done') {
-
-                    if (!runStopSignal.stop) {
-                        taskProgress[absoluteTaskIndex] = 100;
-                        updateProgressBar();
-                    }
+                    // isCurrentRun() above already dropped every message after a Stop.
+                    taskProgress[absoluteTaskIndex] = 100;
+                    updateProgressBar();
 
                     stat.timeMs = performance.now() - workerT0;
                     runLog(`${SEARCH_SYSTEMS[system].label}: CPU search finished after ${fmtDuration(stat.timeMs)}; ${fmtCount(stat.done)} trials.`);
@@ -576,6 +583,17 @@ if (workerSystems.length > 0) {
 
 
                 console.error(`Worker for ${system} crashed:`, err.message);
+                settleWorker();
+            };
+            // A message that cannot be deserialized never reaches onmessage. If
+            // it was the 'done', nothing else would settle this worker: there is
+            // no watchdog on CPU searches, so the run would wait until Stop.
+            worker.onmessageerror = () => {
+                if (!isCurrentRun()) return;
+                failRun(`CPU search for ${system} failed.`);
+                console.error(`Worker for ${system} sent a message that could not be read.`);
+                taskProgress[absoluteTaskIndex] = 100;
+                updateProgressBar();
                 settleWorker();
             };
             worker.postMessage({ ...baseParams, systemToSearch: system, allowedSystems });
@@ -648,7 +666,11 @@ const runGpuSystem = async (system, absoluteTaskIndex) => {
         const engine = webgpuEngine;
         await engine.loadShader(cfg.shader);
         if (!isCurrentRun()) return;
-        await engine.createPipeline(cfg.entryPoint);
+        // By url as well as entry point, and the pair is handed to the engine
+        // below (shaderUrl / entryPoint in baseParams): the engine's "current
+        // shader" and "current pipeline" are shared with a stopped run that may
+        // still be finishing its own loadShader or createPipeline.
+        await engine.createPipeline(cfg.entryPoint, cfg.shader);
         if (!isCurrentRun()) return;
 
         // 1. HKL basis (+ the full FoM list for the high-symmetry systems)
@@ -712,7 +734,8 @@ const runGpuSystem = async (system, absoluteTaskIndex) => {
             // peaks the GPU FoM scores (max(10, it)): K + Depth, NOT the 3x
             // combination count of the high-symmetry systems, so that their
             // extra seed peaks do not also make the FoM stricter.
-            { ...baseParams, hklPacking, n_hkl_search: nSearch, gpu_peaks_count: plan.fomPeaks },
+            // (One line: tests/check_pipeline.mjs counts the arguments by line.)
+            { ...baseParams, hklPacking, n_hkl_search: nSearch, gpu_peaks_count: plan.fomPeaks, shaderUrl: cfg.shader, entryPoint: cfg.entryPoint },
             handleIntermediateResults
         );
         if (!isCurrentRun()) return;
@@ -868,6 +891,14 @@ if (webgpuSystems.length > 0 && solutions.length > 0 && !runStopSignal.stop) {
                        ' - results are pre-post-processing only.', 'error', 10000);
             settlePostProcess();
         };
+        // An unreadable message (possibly the 'done') would otherwise leave
+        // this promise pending until Stop.
+        worker.onmessageerror = () => {
+            if (!isCurrentRun()) return;
+            failRun('Post-processing failed.');
+            console.error('[post-process] worker sent a message that could not be read.');
+            settlePostProcess();
+        };
         worker.postMessage({
             ...baseParams,
             systemToSearch: 'post_process',
@@ -1017,16 +1048,33 @@ if (selectedSolution && !solutions.includes(selectedSolution)) applySolutionSele
     for (const x of solutions) perSystem[x.system] = (perSystem[x.system] || 0) + 1;
     runLog(`Final sieve: ${_nBeforeSieve} cells -> ${solutions.length} distinct solutions (` +
            `${Object.entries(perSystem).map(([k, n]) => `${k} ${n}`).join(', ') || 'none'}).` +
-           (_sieveReport.capped ? ` ${_sieveReport.capped} further distinct cells were dropped by the ${BRUTUS_LIMITS.solutions.finalCount}-solution cap.` : ''));
+           (_sieveReport.capped ? ` ${_sieveReport.capped} further distinct cells were dropped by the ${BRUTUS_LIMITS.solutions.finalCount}-solution cap.` : '') +
+           (_sieveReport.invalid ? ` ${_sieveReport.invalid} cell(s) without a valid volume or M(20) were removed.` : ''));
 }
 
 // Space Group Analysis
 if (statusTextElement) statusTextElement.textContent = 'Analyzing space groups...';
 const _tSgStart = performance.now();
 
-const tthMinVal = parseFloat(ui.tthMinSlider.value);
-const tthMaxVal = parseFloat(ui.tthMaxSlider.value);
+// What the run itself used (lastRunParameters, taken when its search started),
+// not what the controls say now. The controls are locked during a run, but a
+// GPU device loss unchecks the GPU-only systems BEFORE this runs, and the
+// explanation then named the wrong systems. The controls are only a fallback
+// for a run that ended before its parameters were recorded.
+const runParam = (key, read) => (lastRunParameters && Number.isFinite(lastRunParameters[key])) ? lastRunParameters[key] : read();
+const tthMinVal = runParam('tthMin', () => parseFloat(ui.tthMinSlider.value));
+const tthMaxVal = runParam('tthMax', () => parseFloat(ui.tthMaxSlider.value));
+const runWavelength = runParam('wavelength', getWavelength);
+const runTthError = runParam('tthError', getTthError);
+const runImpurityPeaks = runParam('impurityPeaks', getImpurityPeaks);
+const runMaxVolume = runParam('maxVolume', getMaxVolume);
+const runSystems = lastSystemSearchStats.length
+    ? lastSystemSearchStats.map(s => s.system)
+    : Array.from(ui.systemCheckboxes).filter(cb => cb.checked).map(cb => cb.value);
+// Ka2 suspects stay in for the absence analysis (see below), but the search
+// left them out: the explanation of an empty run counts the peaks it searched.
 const filteredPeaks = pickedPeaks.filter(p => p.tth >= tthMinVal && p.tth <= tthMaxVal);
+const runPeakCount = runParam('peaksUsed', () => filteredPeaks.filter(p => !p.ka2Suspect).length);
 
 // analyzeSystematicAbsences (js/crystallography/absences.js) is now Ka2-aware:
 // each peak's `ka2Suspect` flag is propagated into the indexed-hkl
@@ -1059,10 +1107,10 @@ if (spaceGroupData) {
                 sol,
                 filteredPeaks,
                 spaceGroupData,
-                getWavelength(),
-                getTthError(),
+                runWavelength,
+                runTthError,
                 tthMaxVal,
-                getImpurityPeaks(),
+                runImpurityPeaks,
                 tthMinVal
             );
         } catch (error) {
@@ -1073,7 +1121,7 @@ if (spaceGroupData) {
     });
 } else {
     console.warn('Space group data not available');
-    const lambda = getWavelength();
+    const lambda = runWavelength;
     
     solutions.forEach(sol => {
         if (!needsAnalysis(sol)) return;
@@ -1131,13 +1179,13 @@ if (solutions.length > 0 && foundThisRun) {
         showStatus(`Indexing stopped by user. This run found no cell in the part of the search that ran. ${earlier}`, 'info', 10000);
     } else {
         const why = explainNoSolutions(gpuDiagnostics, cpuDiagnostics, {
-            nPeaks: filteredPeaks.length,
+            nPeaks: runPeakCount,
             tthMin: tthMinVal,
             tthMax: tthMaxVal,
-            lambda: getWavelength(),
-            tthError: getTthError(),
-            maxVolume: getMaxVolume(),
-            systems: Array.from(ui.systemCheckboxes).filter(cb => cb.checked).map(cb => cb.value),
+            lambda: runWavelength,
+            tthError: runTthError,
+            maxVolume: runMaxVolume,
+            systems: runSystems,
         });
         showStatus(`This run found no cell. ${earlier} ${why.join(' | ')}` + (truncationNote ? ' ' + truncationNote : ''), 'error', 20000);
         for (const r of why) console.log(`[indexing] no solutions this run — ${r}`);
@@ -1152,13 +1200,13 @@ if (solutions.length > 0 && foundThisRun) {
         showStatus(`${message} No valid solutions were found in the part of the search that ran.`, 'info', 8000);
     } else {
         const why = explainNoSolutions(gpuDiagnostics, cpuDiagnostics, {
-            nPeaks: filteredPeaks.length,
+            nPeaks: runPeakCount,
             tthMin: tthMinVal,
             tthMax: tthMaxVal,
-            lambda: getWavelength(),
-            tthError: getTthError(),
-            maxVolume: getMaxVolume(),
-            systems: Array.from(ui.systemCheckboxes).filter(cb => cb.checked).map(cb => cb.value),
+            lambda: runWavelength,
+            tthError: runTthError,
+            maxVolume: runMaxVolume,
+            systems: runSystems,
         });
         // explainNoSolutions never returns an empty list, so this branch
         // always has something to show.

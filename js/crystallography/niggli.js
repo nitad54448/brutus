@@ -59,6 +59,19 @@ function niggliReduceFromCell(cell, opts = {}) {
     const maxIter = opts.maxIterations || BRUTUS_LIMITS.niggli.maxIterations;
     let eps = opts.eps || BRUTUS_LIMITS.niggli.initialEpsilon;
 
+    // A cell with no volume (NaN or non-positive edges, coplanar axes) has no
+    // reduced cell. It used to come back `converged: true` with NaN or zero
+    // edges (a coplanar one ran the full iteration budget first); it is now
+    // returned unchanged and marked unconverged, which callers already check.
+    // Relative to abc: coplanar axes leave a volume of rounding dust, not 0.
+    const valid = [a, b, c, alpha, beta, gamma].every(Number.isFinite) && a > 0 && b > 0 && c > 0 &&
+        getVolumeTriclinic({ a, b, c, alpha, beta, gamma }) > 1e-6 * a * b * c;
+    if (!valid) {
+        const B0 = cellToBasis(a, b, c, alpha, beta, gamma);
+        return { cell: { a, b, c, alpha, beta, gamma }, transform: I3(), basis: B0,
+                 metric: basisToMetric(B0).G, iterations: 0, converged: false };
+    }
+
     let B = cellToBasis(a, b, c, alpha, beta, gamma);
     let T = I3(); 
 
@@ -157,8 +170,10 @@ function niggliReduceFromCell(cell, opts = {}) {
              applyTrans([[1, 0, 1], [0, 1, 1], [0, 0, 1]]); continue;
         }
     }
-    converged = !changed || iterations < maxIter;
-    if (iterations >= maxIter) converged = false;
+    // The loop ends either with nothing left to change (reduced) or out of
+    // iterations with a change still pending. A reduction that finished on
+    // its last allowed iteration was reported unconverged.
+    converged = !changed;
 
     const finalCell = basisToCell(B);
     const cleanAngle = (ang) => Math.abs(ang - 90) < 1e-10 ? 90 : ang;

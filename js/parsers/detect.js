@@ -4,6 +4,18 @@
 // Classic script, loaded in order by index.html (see the list there); its
 // top-level names are shared with the other app scripts.
 
+    // Text of a data file from its bytes. Blob.text() decodes UTF-8 only, so a
+    // UTF-16 file (Excel's "Unicode text", some Windows exports) arrived as
+    // NUL-separated characters and was refused as "binary". Its byte-order
+    // mark says which UTF-16 it is; anything else is UTF-8 (whose own mark
+    // TextDecoder drops).
+    const decodePatternBytes = (buffer) => {
+        const bytes = new Uint8Array(buffer);
+        const encoding = bytes[0] === 0xFF && bytes[1] === 0xFE ? 'utf-16le'
+            : bytes[0] === 0xFE && bytes[1] === 0xFF ? 'utf-16be' : 'utf-8';
+        return new TextDecoder(encoding).decode(bytes);
+    };
+
     const detectAndParseFile = (fileName, rawContent) => {
         // One line-ending convention for every reader. A CR-only file (old Mac,
         // some instrument exports) is otherwise a single "line" and loads as a

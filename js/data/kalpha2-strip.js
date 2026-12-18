@@ -124,7 +124,9 @@ const stripZhang = (tth, intensity, ka1, ka2, ratio) => {
             coef *= -ratio;
             u *= s;
         }
-        corrected[i] = Number(Math.max(acc, 0).toFixed(6));
+        // 10 significant figures, as the loader keeps: 6 fixed decimals
+        // flattened patterns recorded in small units.
+        corrected[i] = Number(Math.max(acc, 0).toPrecision(10));
     }
 
     return corrected;
@@ -186,20 +188,28 @@ const refreshAfterStripChange = () => {
 };
 if (ui.stripKa2Checkbox) {
     ui.stripKa2Checkbox.addEventListener('change', () => {
-        // Sync the wavelength input to match the active radiation:
-        //   strip ON  → peaks are at Kα1, so λ = ka1
-        //   strip OFF → peaks are at the doublet centroid, so λ = ka_avg
-        const sel = ui.wavelengthPreset.value;
-        if (sel !== 'custom') {
-            const [element, type] = sel.split('_');
-            const data = WAVELENGTH_PRESETS[element];
-            if (data && type !== 'ka1') {
-                ui.wavelength.value = ui.stripKa2Checkbox.checked
-                    ? data.ka1.toFixed(5)
-                    : data.ka_avg.toFixed(5);
+        const wanted = ui.stripKa2Checkbox.checked;
+        const apply = () => {
+            // Sync the wavelength input to match the active radiation:
+            //   strip ON  → peaks are at Kα1, so λ = ka1
+            //   strip OFF → peaks are at the doublet centroid, so λ = ka_avg
+            const sel = ui.wavelengthPreset.value;
+            if (sel !== 'custom') {
+                const [element, type] = sel.split('_');
+                const data = WAVELENGTH_PRESETS[element];
+                if (data && type !== 'ka1') {
+                    ui.wavelength.value = wanted
+                        ? data.ka1.toFixed(5)
+                        : data.ka_avg.toFixed(5);
+                }
             }
-        }
 
-        refreshAfterStripChange();
+            refreshAfterStripChange();
+        };
+        // The toggle re-detects the peaks (refreshAfterStripChange): a
+        // hand-edited list is asked about first (js/data/wavelength.js), and
+        // Cancel leaves the box, the wavelength and the data as they were.
+        confirmPeakRedetect(wanted ? 'Stripping Kα₂ changes the plotted data.' : 'Restoring the Kα₂ doublet changes the plotted data.',
+            apply, () => { ui.stripKa2Checkbox.checked = !wanted; });
     });
 }

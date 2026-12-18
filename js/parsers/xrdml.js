@@ -31,6 +31,8 @@
         const scope = dataPoints || xmlDoc;
         const intensityNode = scope.querySelector("intensities") || scope.querySelector("counts");
         if (!intensityNode) throw new Error("Could not find <intensities> or <counts> in XRDML file.");
+        // A non-numeric entry stays NaN in place (the angles are counted from
+        // the start position by index); the loader skips such points.
         const intensity = numberList(intensityNode.textContent);
         if (intensity.length === 0) throw new Error("XRDML file contains no intensity points.");
         const notes = blocks.length > 1 ? [`XRDML: this file holds ${blocks.length} scans; only the first 2θ scan was loaded.`] : [];

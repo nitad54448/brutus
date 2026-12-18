@@ -58,6 +58,11 @@ document.addEventListener('keydown', (e) => {
     const el = e.target;
     // In a field Ctrl+Z belongs to the field.
     if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable)) return;
+    // Nor behind a dialog: the restore also SELECTS the solution, and Explore
+    // Space Group, Convert, Refine and Test Space Group act on the selected
+    // one, so a Ctrl+Z on a button of the open dialog moved its target.
+    if (document.querySelector('dialog[open], #mc-overlay.open, #sg-overlay.open, #save-menu-overlay.open, ' +
+                               '#unload-overlay.open, #notice-overlay.open')) return;
     if (undoErase()) e.preventDefault();
 });
 document.getElementById('ctx-erase').addEventListener('click', () => {

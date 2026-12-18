@@ -20,6 +20,18 @@ const nearestDataIndex = (tth) => {
     if (lo > 0 && Math.abs(arr[lo - 1] - tth) <= Math.abs(arr[lo] - tth)) lo--;
     return lo;
 };
+// NET height of the measured trace at a 2-theta, like a detected peak
+// (peak-finder.js subtracts the background): the K-alpha2 ratio test and the
+// weak/strong weighting of the space-group analysis compare heights across
+// the list. `fallback` when there is no data to read. Used by Ctrl+click and
+// by a 2-theta edit in the peak table that moves a peak onto another line.
+const netHeightAt = (tth, fallback = 0) => {
+    const di = nearestDataIndex(tth);
+    if (di < 0) return fallback;
+    const bg = (typeof calculatedBackground !== 'undefined' && Array.isArray(calculatedBackground) && calculatedBackground.length === workingExperimentalData.intensity.length &&
+                Number.isFinite(calculatedBackground[di])) ? calculatedBackground[di] : 0;
+    return Math.max(0, workingExperimentalData.intensity[di] - bg);
+};
 // Highest measured point within the snap window, found by scanning outward
 // from the click rather than hill-climbing, so a click landing in a local
 // dip between two shoulders still finds the real maximum.
@@ -96,7 +108,18 @@ const resizer = document.getElementById('drag-handle');
 const panelCS = getComputedStyle(leftPanel);
 const PANEL_MIN = parseFloat(panelCS.minWidth) || 300;
 const PANEL_MAX = parseFloat(panelCS.maxWidth) || 700;
-resizer.addEventListener('mousedown', (e) => { e.preventDefault(); document.body.style.cursor = 'col-resize';
+// Pointer events, so pen and touch can move the divider as well as a mouse;
+// the capture keeps the moves coming to the handle wherever the pointer goes.
+// Without touch-action the browser takes a touch drag for a scroll.
+if (resizer.style) resizer.style.touchAction = 'none';
+resizer.addEventListener('pointerdown', (e) => {
+    if (e.button !== undefined && e.button !== 0) return;   // primary button, pen tip or finger
+    e.preventDefault();
+    // The cursor in force before the drag (a run's 'wait', a report's) comes
+    // back after it; it used to be forced to 'default'.
+    const previousCursor = document.body.style.cursor;
+    document.body.style.cursor = 'col-resize';
+    try { if (typeof resizer.setPointerCapture === 'function') resizer.setPointerCapture(e.pointerId); } catch (_) {}
     const moveHandler = (moveEvent) => {
         // Clamp to [PANEL_MIN, PANEL_MAX] and also keep the results area from
         // being squeezed below a usable width. The old code enforced neither
@@ -106,14 +129,23 @@ resizer.addEventListener('mousedown', (e) => { e.preventDefault(); document.body
         const width = Math.max(PANEL_MIN, Math.min(document.body.classList.contains('panels-swapped') ? window.innerWidth - moveEvent.clientX : moveEvent.clientX, upper));
         leftPanel.style.width = `${width}px`;
     };
-    const upHandler = () => { document.body.style.cursor = 'default'; window.removeEventListener('mousemove', moveHandler); window.removeEventListener('mouseup', upHandler); };
-    window.addEventListener('mousemove', moveHandler); window.addEventListener('mouseup', upHandler);
+    const upHandler = () => {
+        document.body.style.cursor = previousCursor;
+        resizer.removeEventListener('pointermove', moveHandler);
+        resizer.removeEventListener('pointerup', upHandler);
+        resizer.removeEventListener('pointercancel', upHandler);
+    };
+    resizer.addEventListener('pointermove', moveHandler);
+    resizer.addEventListener('pointerup', upHandler);
+    resizer.addEventListener('pointercancel', upHandler);
 });
 // Back to the whole selected range: right-click on the plot, or the Reset view
 // button of the tool strip (a right-click is not discoverable, and a touch
 // screen has none).
 const resetPlotView = () => { if (xrdChart) { xrdChart.resetZoom('none'); updateAllMarkers(); } };
-ui.chartCanvas.addEventListener('contextmenu', e => { e.preventDefault(); resetPlotView(); });
+// Not with Ctrl held: on a Mac Ctrl+click IS the secondary click, and an
+// attempt to add a peak the Windows way reset the zoom it was made in.
+ui.chartCanvas.addEventListener('contextmenu', e => { e.preventDefault(); if (!e.ctrlKey) resetPlotView(); });
 {
     const resetButton = (typeof document !== 'undefined' && document.getElementById) ? document.getElementById('reset-view') : null;
     if (resetButton && typeof resetButton.addEventListener === 'function') resetButton.addEventListener('click', resetPlotView);
@@ -136,8 +168,13 @@ if (typeof ui.chartCanvas.addEventListener === 'function') {
 }
 ui.chartCanvas.addEventListener('click', (e) => {
     const addMode = typeof plotAddPeakMode === 'function' && plotAddPeakMode();
-    if (isIndexing || !(e.ctrlKey || addMode) || !xrdChart) return;
-    if (!e.ctrlKey && plotPointerDown && Number.isFinite(e.clientX) &&
+    // Cmd+click too: on a Mac Ctrl+click is the secondary click and never
+    // arrives here as a click.
+    const modKey = !!(e.ctrlKey || e.metaKey);
+    if (isIndexing || !(modKey || addMode) || !xrdChart) return;
+    // A click that ends a drag is no request for a peak, modifier or not:
+    // a Ctrl+drag draws a zoom box like any drag, and used to add a peak too.
+    if (plotPointerDown && Number.isFinite(e.clientX) &&
         Math.hypot(e.clientX - plotPointerDown.x, e.clientY - plotPointerDown.y) > 5) return;
     const tthRaw = tthFromEvent(e);
     if (tthRaw === null) return;
@@ -151,14 +188,14 @@ ui.chartCanvas.addEventListener('click', (e) => {
     // resolved, so a missed K-alpha2 shoulder can still be added; Shift (no
     // snapping) also bypasses it.
     if (!e.shiftKey) {
-        const tthErr = typeof getTthError === 'function' ? getTthError() : 0.02;
-        const tooClose = Math.min(0.05, Math.max(0.02, tthErr));
+        const tooClose = peakTooCloseDeg();   // js/peaks/peak-table.js, shared with 2θ edits
         const existing = pickedPeaks.findIndex(p => Math.abs(p.tth - tth) < tooClose);
         if (existing !== -1) {
             selectedPeakIndex = existing;
             updatePeakTable(); updateAllMarkers();
             showStatus(`A peak is already listed at ${pickedPeaks[existing].tth.toFixed(3)}\u00B0 ` +
-                       `(${Math.abs(pickedPeaks[existing].tth - tth).toFixed(3)}\u00B0 away). Shift+Ctrl+Click adds one regardless.`, 'info', 5000);
+                       `(${Math.abs(pickedPeaks[existing].tth - tth).toFixed(3)}\u00B0 away). ` +
+                       `Shift+Ctrl+click (Shift+Cmd+click on a Mac) adds one regardless.`, 'info', 5000);
             return;
         }
     }
@@ -169,21 +206,12 @@ ui.chartCanvas.addEventListener('click', (e) => {
     // though it had no intensity at all.
     // Always read from the data at the final position: a snap to the data
     // reports the GROSS intensity, which is not what the peak list holds.
-    let height = 0;
-    {
-        const di = nearestDataIndex(tth);
-        // NET height, like a detected peak (peak-finder.js subtracts the
-        // background): the K-alpha2 ratio test and the weak/strong weighting
-        // of the space-group analysis compare heights across the list.
-        const bg = (typeof calculatedBackground !== 'undefined' && Array.isArray(calculatedBackground) && calculatedBackground.length === workingExperimentalData.intensity.length &&
-                    Number.isFinite(calculatedBackground[di])) ? calculatedBackground[di] : 0;
-        if (di >= 0) height = Math.max(0, workingExperimentalData.intensity[di] - bg);
-    }
+    const height = netHeightAt(tth, 0);
 
     // The sort below shifts indices: keep the highlight on the same peak.
     const selectedPeak = selectedPeakIndex !== null ? pickedPeaks[selectedPeakIndex] : null;
     pickedPeaks.push({ tth: Number(tth.toFixed(6)), d: 0, q: 0, height: Number(height.toFixed(6)) });
-    peaksManuallyEdited = true;
+    markPeaksEdited();
     pickedPeaks.sort((a, b) => a.tth - b.tth);
     if (selectedPeak) selectedPeakIndex = pickedPeaks.indexOf(selectedPeak);
     recalculatePeakValues(); // tag + d/q in one shot

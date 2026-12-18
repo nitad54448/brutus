@@ -49,6 +49,10 @@ const getExportRadiation = () => {
     return { doublet: false, lambda };
 };
 const num = (v, dp = 6) => Number(v).toFixed(dp);
+// An intensity at the 10 significant figures the loader keeps, in the
+// shortest form that reads back the same. Fixed decimals (4 in the text
+// formats) turned normalised data into one or two figures, or zero.
+const fmtIntensity = (v) => String(Number(Number(v).toPrecision(10)));
 const patternStepIsIrregular = (pattern = getExportPattern()) => {
     const t = pattern && pattern.tth;
     if (!t || t.length < 3) return false;
@@ -64,14 +68,17 @@ const buildExportContent = (fmt, pattern) => {
     let out = [];
 
     switch (fmt) {
+        // 2θ to 6 decimals, the precision held since loading. At 5, a scan
+        // stepped 0.0131303° came back off its grid by 5e-6° and was then
+        // treated as irregular (a GSAS export of it switched to FXYE).
         case 'xy':
         case 'dat': {
-            for (let i = 0; i < n; i++) out.push(`${num(tth[i], 5)} ${num(intensity[i], 4)}`);
+            for (let i = 0; i < n; i++) out.push(`${num(tth[i], 6)} ${fmtIntensity(intensity[i])}`);
             return { text: out.join('\n') + '\n', ext: fmt === 'xy' ? 'xy' : 'dat', mime: 'text/plain' };
         }
         case 'csv': {
             out.push('2theta,intensity');
-            for (let i = 0; i < n; i++) out.push(`${num(tth[i], 5)},${num(intensity[i], 4)}`);
+            for (let i = 0; i < n; i++) out.push(`${num(tth[i], 6)},${fmtIntensity(intensity[i])}`);
             return { text: out.join('\n') + '\n', ext: 'csv', mime: 'text/csv' };
         }
         case 'uxd': {
@@ -91,12 +98,17 @@ const buildExportContent = (fmt, pattern) => {
             return { text: out.join('\n') + '\n', ext: 'uxd', mime: 'text/plain' };
         }
         case 'gsas': {
+            // A single point has no step, and a CONST bank with step 0 is
+            // refused on reading; any positive step describes one point.
+            const bankStep = step > 0 ? step * 100 : 1;
             if (irregular) {
+                // FXYE records, so the file is named as one: under .esd a
+                // reader that goes by the extension takes it for (Y, sigma) pairs.
                 out.push('Exported by Brutus');
-                out.push(`BANK 1 ${n} ${n} CONST ${tth[0] * 100} ${step * 100} 0 0 FXYE`);
+                out.push(`BANK 1 ${n} ${n} CONST ${tth[0] * 100} ${bankStep} 0 0 FXYE`);
                 for (let i = 0; i < n; i++)
                     out.push(`${tth[i] * 100} ${intensity[i]} ${Math.sqrt(Math.max(1, intensity[i]))}`);
-                return { text: out.join('\n') + '\n', ext: 'esd', mime: 'text/plain' };
+                return { text: out.join('\n') + '\n', ext: 'fxye', mime: 'text/plain' };
             }
             // GSAS ESD: title, BANK line, then five (Y, sigma) pairs per
             // record in 10F8.x fields -- intensity FIRST, which is how GSAS,
@@ -143,7 +155,7 @@ const buildExportContent = (fmt, pattern) => {
             const lines = [
                 'Exported by Brutus'.padEnd(80),
                 `BANK 1 ${n} ${dataLines.length} CONST ${tth[0] * 100} ` +
-                    `${step * 100} 0 0 ESD`,
+                    `${bankStep} 0 0 ESD`,
                 ...dataLines,
             ];
             return { text: lines.join('\n') + '\n', ext: 'esd', mime: 'text/plain' };
@@ -153,8 +165,8 @@ const buildExportContent = (fmt, pattern) => {
                 `          <listPositions>${tth.join(' ')}</listPositions>\n` +
                 `        </positions>`;
             // Not rounded to integers: normalised or Kα2-stripped data would
-            // collapse to 0/1. 6 decimals is the precision held since loading.
-            const counts = intensity.map(v => Number(v.toFixed(6))).join(' ');
+            // collapse to 0/1. 10 significant figures are held since loading.
+            const counts = intensity.map(fmtIntensity).join(' ');
             const rad = getExportRadiation();
             const usedWavelengthXml = rad.doublet
                 ? `    <usedWavelength intended="K-Alpha">\n` +
@@ -194,7 +206,7 @@ ${positions}
                   `                <WaveLengthAverage Unit="Å" Value="${num(rad.lambda, 6)}" />\n` +
                   `                <WaveLengthRatio Unit="" Value="${num(rad.ratio, 4)}" />`
                 : `<WaveLengthAlpha1 Unit="Å" Value="${num(lambda, 6)}" />`;
-            const rows = tth.map((t, i) => `      <Datum>1,1,${t},${Number((t / 2).toFixed(8))},${Number(intensity[i].toFixed(6))}</Datum>`).join('\n');
+            const rows = tth.map((t, i) => `      <Datum>1,1,${t},${Number((t / 2).toFixed(8))},${fmtIntensity(intensity[i])}</Datum>`).join('\n');
             const xml =
 `<?xml version="1.0" encoding="utf-8"?>
 <RawData xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema">
@@ -301,8 +313,12 @@ const updateSaveInfo = () => {
         }
     }
     if (meta.wavelength) {
-        const w = getWavelength();
-        notes.push(`${meta.label} stores a wavelength — the value from the wavelength box (${w.toFixed(5)} Å) will be written.`);
+        // Say what is actually written: with unstripped data under a Kα-average
+        // preset that is the doublet, not the value in the wavelength box.
+        const rad = getExportRadiation();
+        notes.push(rad.doublet
+            ? `${meta.label} stores the radiation — the Kα doublet of the preset (Kα1 ${rad.ka1.toFixed(5)} Å, Kα2 ${rad.ka2.toFixed(5)} Å, ratio ${rad.ratio}) will be written.`
+            : `${meta.label} stores a wavelength — the value from the wavelength box (${rad.lambda.toFixed(5)} Å) will be written.`);
     }
     const incompatible = meta.constStep && patternStepIsIrregular(p);
     if (incompatible) notes.push(`${meta.label} requires evenly spaced angles. Choose XY, CSV, UXD, XRDML or GSAS to preserve this scan.`);
@@ -334,7 +350,7 @@ const closeSaveMenu = () => {
 // MIME + human description per extension, for the native save dialog's type list.
 const EXT_DESC = {
     xy: 'XY data', csv: 'CSV', dat: 'Data', xrdml: 'XRDML',
-    xml: 'Bruker XML', uxd: 'Bruker UXD', esd: 'GSAS ESD'
+    xml: 'Bruker XML', uxd: 'Bruker UXD', esd: 'GSAS ESD', fxye: 'GSAS FXYE'
 };
 // Save via the File System Access API when available (real OS save dialog
 // where the user chooses folder + name), otherwise fall back to a normal

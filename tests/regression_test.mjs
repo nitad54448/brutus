@@ -7,7 +7,7 @@
 //   - refineAndTestSolution pulls a perturbed orthorhombic cell back;
 //   - Niggli reduction undoes a unimodular transformation;
 //   - least-squares error propagation matches a Monte-Carlo estimate
-//     (orthorhombic and monoclinic);
+//     (orthorhombic, hexagonal, monoclinic and triclinic, the volume included);
 //   - Ka1 lines that carry their own wavelength (p.lambda) are indexed with
 //     it: cell and zero;
 //   - the final sieve keeps the most symmetric description of a lattice, or
@@ -44,7 +44,7 @@ for (const f of files) vm.runInContext(read(f), ctx, { filename: f });
 const expose = (names) => vm.runInContext(`({ ${names.join(', ')} })`, ctx);
 const W = expose(['generateHKL_for_analysis', 'getSortedPeaks', 'refineAndTestSolution', 'solveLeastSquares',
                   'getLSDesignRow', 'extractCellFromFit', 'propagateErrors', 'niggliReduceFromCell',
-                  'getSolutionKey']);
+                  'getSolutionKey', 'getVolume']);
 
 let failures = 0;
 const check = (name, ok, detail) => {
@@ -148,7 +148,8 @@ function esdCheck(system, cell, coeffs, hkls, names) {
         const f = fit();
         const c = W.extractCellFromFit(f.solution, system);
         const e = W.propagateErrors(system, f, c);
-        names.forEach(([field, key], i) => { samples[i].push(c[field]); esds[i].push(e[key]); });
+        // 'volume' is the cell volume as reported (getVolume), with esd s_V.
+        names.forEach(([field, key], i) => { samples[i].push(field === 'volume' ? W.getVolume(c) : c[field]); esds[i].push(e[key]); });
     }
     const mean = (a) => a.reduce((s, x) => s + x, 0) / a.length;
     const sd = (a) => { const m = mean(a); return Math.sqrt(a.reduce((s, x) => s + (x - m) ** 2, 0) / (a.length - 1)); };
@@ -163,7 +164,28 @@ function esdCheck(system, cell, coeffs, hkls, names) {
     for (let h = 0; h <= 4; h++) for (let k = 0; k <= 4; k++) for (let l = 0; l <= 4; l++) if (h || k || l) hkls.push([h, k, l]);
     const cell = { a: 8.4782, b: 5.3980, c: 6.9580 };
     esdCheck('orthorhombic', cell, [1 / cell.a ** 2, 1 / cell.b ** 2, 1 / cell.c ** 2], hkls.slice(0, 40),
-             [['a', 's_a'], ['b', 's_b'], ['c', 's_c']]);
+             [['a', 's_a'], ['b', 's_b'], ['c', 's_c'], ['volume', 's_V']]);
+}
+{
+    const cell = { a: 3.2498, c: 5.2066 };
+    const hkls = [];
+    for (let h = 0; h <= 4; h++) for (let k = 0; k <= h; k++) for (let l = 0; l <= 5; l++) if (h || k || l) hkls.push([h, k, l]);
+    esdCheck('hexagonal', cell, [1 / cell.a ** 2, 1 / cell.c ** 2], hkls.slice(0, 30),
+             [['a', 's_a'], ['c', 's_c'], ['volume', 's_V']]);
+}
+{
+    // Triclinic: reciprocal metric of a general cell, every parameter correlated.
+    const cell = { a: 6.1, b: 7.3, c: 8.9, alpha: 84, beta: 99, gamma: 105 };
+    const r = Math.PI / 180, ca = Math.cos(cell.alpha * r), cb = Math.cos(cell.beta * r), cg = Math.cos(cell.gamma * r);
+    const V2 = (cell.a * cell.b * cell.c) ** 2 * (1 - ca * ca - cb * cb - cg * cg + 2 * ca * cb * cg);
+    const { a, b, c } = cell;
+    const coeffs = [b * b * c * c * (1 - ca * ca) / V2, a * a * c * c * (1 - cb * cb) / V2, a * a * b * b * (1 - cg * cg) / V2,
+                    2 * a * a * b * c * (cb * cg - ca) / V2, 2 * a * b * b * c * (ca * cg - cb) / V2, 2 * a * b * c * c * (ca * cb - cg) / V2];
+    const hkls = [];
+    for (let h = -3; h <= 3; h++) for (let k = -3; k <= 3; k++) for (let l = 0; l <= 3; l++)
+        if (l > 0 || k > 0 || (k === 0 && h > 0)) hkls.push([h, k, l]);
+    esdCheck('triclinic', cell, coeffs, hkls.slice(0, 60),
+             [['a', 's_a'], ['alpha', 's_alpha'], ['gamma', 's_gamma'], ['volume', 's_V']]);
 }
 {
     const cell = { a: 9.1, b: 6.2, c: 11.4, beta: 117 };
@@ -171,7 +193,7 @@ function esdCheck(system, cell, coeffs, hkls, names) {
     const coeffs = [1 / (cell.a ** 2 * sb ** 2), 1 / cell.b ** 2, 1 / (cell.c ** 2 * sb ** 2), -2 * cb / (cell.a * cell.c * sb ** 2)];
     const hkls = [];
     for (let h = -3; h <= 3; h++) for (let k = 0; k <= 3; k++) for (let l = -3; l <= 3; l++) if (h || k || l) hkls.push([h, k, l]);
-    esdCheck('monoclinic', cell, coeffs, hkls.slice(0, 40), [['a', 's_a'], ['c', 's_c'], ['beta', 's_beta']]);
+    esdCheck('monoclinic', cell, coeffs, hkls.slice(0, 40), [['a', 's_a'], ['c', 's_c'], ['beta', 's_beta'], ['volume', 's_V']]);
 }
 
 // ---- 5. Ka1 lines carry their own wavelength (p.lambda) -----------------------

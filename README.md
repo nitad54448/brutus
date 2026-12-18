@@ -82,24 +82,32 @@ something behaves the way it does.
 
 ## Quick start
 
-1. **Load a data file** (`File → Load pattern…`). Two-column text (`.xy`, `.csv`, `.txt`; a header line
-   such as `Wavelength 0.79764` is picked up, and numbers may be written in
+1. **Load a data file** (`File → Load pattern…`). Two-column text (`.xy`, `.csv`, `.txt`, in UTF-8 or
+   UTF-16; a header line such as `Wavelength 0.79764` is picked up, with a decimal point or comma and in
+   Å or, if it says so, nanometres, and numbers may be written in
    scientific notation, as `numpy.savetxt` does), `.xrdml`, Bruker `.brml`
    (the first scan) and RawData `.xml` (the XML inside a `.brml`), `.ras`, `.uxd`, `.udf`, GSAS (`.gsa`,
-   `.esd`, `.std`, `.xra`), FullProf `.dat` and pdCIF. When the file records its
+   `.esd`, `.std`, `.xra`, `.fxye`), FullProf `.dat` and pdCIF. When the file records its
    radiation, the matching preset is selected: a Kα doublet gives the Kα-average
    preset (Kα₂ stripping becomes available, but stays off), a monochromated Kα1
-   line the Kα1 preset. A file that fails to load replaces nothing: the current
-   pattern, peaks and solutions are kept.
+   line the Kα1 preset. A header wavelength with no unit that is no tube line in Å, but would be one
+   in nm, is flagged. Points with a non-numeric value, points outside 0–180° 2θ and trailing
+   zero-intensity points are skipped, and the messages after the load say how many. A file that fails
+   to load replaces nothing: the current pattern, peaks and solutions are kept. That includes a file
+   with fewer than 3 valid points, and a file still being read when an indexing run starts.
 2. **Detect peaks** (Peaks tab). Adjust `Min peak (%)`, `Prominence (%)`, `Bkg radius (Å⁻¹)` and
    `Smoothing (Å⁻¹)` until the marks match what you see.
 3. **Curate the peak list.** This is the step that decides whether indexing
    works. (Once you have edited the list by hand, changing the 2θ range or the
    radiation no longer re-detects the peaks and discards your edits; only the
-   four peak-finding sliders do, and loading another pattern asks first.) Fix positions, delete impurity lines and any Kα₂ peak that was not
+   four peak-finding sliders do, and loading another pattern asks first. A change
+   that moves the data itself — turning `Strip Kα₂` on or off, or changing the
+   radiation or typing a wavelength while the pattern is stripped — asks before it
+   re-detects; *Keep my peaks* undoes the change.) Fix positions, delete impurity lines and any Kα₂ peak that was not
    flagged (keep the yellow, flagged ones; see *Kα₂ doublets* below), add
-   anything the detector missed with `Ctrl + Click` (on a touch screen: tick
-   `Add peak` above the plot and tap). Fifteen to twenty clean
+   anything the detector missed with `Ctrl + Click` (`Cmd + Click` on a Mac; on a touch screen: tick
+   `Add peak` above the plot and tap). A 2θ typed into the table must be a valid angle that no other
+   peak already has; moving a peak re-reads its height. Fifteen to twenty clean
    peaks, with nothing spurious at low angle, is the target.
 4. **Set parameters** (radiation on the Data tab, search limits and crystal
    systems on the Indexing tab). Radiation preset, `Strip Kα₂` whenever the Kα
@@ -146,7 +154,7 @@ Only a peak whose Kα₂ companion was found gets λ(Kα₁). A resolved Kα₁ 
 whose companion was not picked, or a partly resolved peak whose maximum sits
 between the two lines, stays at the average and shows up as a misfit (a
 lower M(20)) instead of scaling the whole cell. Add the missed companion with
-`Ctrl + Click` on its shoulder (`Snap` off) and the pair is recognised.
+`Ctrl + Click` (`Cmd + Click` on a Mac) on its shoulder (`Snap` off) and the pair is recognised.
 **Stripping Kα₂ remains the most accurate route**: every peak moves to its Kα₁
 position and the wavelength switches to λ(Kα₁). A Kα₁ preset flags nothing, so
 with one, delete any Kα₂ peaks by hand.
@@ -199,9 +207,11 @@ selective rather than enlarging the buffer: lower `FoM Tolerance` or
 The list keeps at most 50 solutions (plus the partner of an ≡ pair), best M(20) first, after equivalent
 descriptions of one lattice are merged. Every system that has cells keeps a reserved share of those 50
 (50 divided by the number of systems present, so 25 each for two, 8 for six); places a system does not fill go
-to the best remaining cells. While a run goes on the working list is cut the same way, from 500 to 400. The
+to the best remaining cells. While a run goes on, its own cells are cut the same way, from 500 to 400;
+cells of earlier runs are not touched until the run ends, since their M(20) was computed on other data. The
 run that just finished takes the 50 places first; cells of earlier runs fill what is left. When distinct
-cells are dropped by the limit, the closing message and the Log say how many. A run that finds nothing says
+cells are dropped by the limit, the closing message and the Log say how many, and the same goes for cells
+with no valid volume or M(20), which the final sieve removes. A run that finds nothing says
 so, and why, even when solutions of earlier runs are still listed. The
 Log gives the count per system after the sieve. Details: `brutus_help.html`, *Evaluating Solutions*.
 
@@ -224,7 +234,12 @@ hypothesis in turn and ranks *extinction classes* — sets of space groups that
 powder data provably cannot separate — by a log-odds score, with a margin over
 the runner-up and a "not decisive" note (an `SG?` badge on the solution) when that margin is too small to call.
 This is the one that claims a winner, and the PDF report reproduces its
-conclusion rather than recomputing anything.
+conclusion rather than recomputing anything. A class contradicted by a hard violation never carries a
+margin, so it is never called decisive, even when no class survives; nor is a class that no other class
+was refined as far as (raise *Refine top classes* to compare it). The impurity allowance forgives hard
+violations before the soft ones (Kα₂, weak, ambiguous), which never rule a class out anyway. A triclinic
+cell is not scanned: P1 and P-1 forbid no reflection, so there is a single class. Stop takes effect
+between classes.
 
 Underneath, absences are computed from the **symmetry operators**, not looked up
 from reflection-condition strings. For every operator $(R, \mathbf{t})$ of a
@@ -260,8 +275,10 @@ offers two tools for choosing a group by hand:
   (`sg_convert.js`), and adds the result as a new solution. The subgroups are
   named by matching their operators against `sg_ops.json`, from a reduced
   basis of each subgroup's lattice (a fraction of a second for most groups,
-  R-centred ones included). The M(20) of the new solution is
-  the parent's: it is not recomputed.
+  R-centred ones included); *Add as solution* waits until the naming is done. The M(20) of the new
+  solution is the parent's: it is not recomputed. The *Current space group* list offers only settings
+  in the axes Brutus produces (b-unique monoclinic, R groups in hexagonal axes), and a cell converted to
+  an R group in hexagonal axes keeps its R lattice.
 
 The technical guide (`Help` in the title bar) describes both in full.
 
@@ -345,15 +362,19 @@ to different indices, and applying it would be wrong.
 | `tests/check_pipeline.mjs` | verifies the app (`js/indexing/run.js`), the engine and the shaders still agree on how the HKL basis is packed, for all six systems |
 | `tests/check_manual_sg.mjs` | checks that all 530 settings calculate, the F extinctions, Pa-3 and the filter restoration |
 | `tests/check_workspace_browser.mjs` | real-page tests including project precision, restored PDF analysis, import security and irregular XRDML round trips; `BRUTUS_CHROME` overrides the browser path, and `BRUTUS_TEST_GPU=1` also compiles and dispatches all six GPU solvers, and checks that a search which fills its candidate buffer exactly is not reported as truncated |
-| `tests/check_load_order.mjs` | checks that the scripts in `index.html` and the worker manifest load in a safe order (nothing runs before what it uses is defined) and that the two lists agree. Needs `npm install --no-save typescript@5` |
-| `tests/check_ui_regressions.mjs` | checks file-load races, scan sorting, numeric inputs, Kα₂ tolerance updates, indexing locks and Save-dialog keyboard behavior. Run with `node --test tests/check_ui_regressions.mjs`; no dependencies needed |
+| `tests/check_load_order.mjs` | checks that the scripts in `index.html` and the worker manifest load in a safe order (nothing runs before what it uses is defined) and that the two lists agree. Needs `npm install --no-save typescript@5`, or `TYPESCRIPT_PATH` pointing at a TypeScript 5 installed elsewhere |
+| `tests/check_ui_regressions.mjs` | checks file-load races, scan sorting, numeric inputs (arrow keys on a blank field), Kα₂ tolerance updates, indexing locks, Save-dialog keyboard behavior, Undo blocked behind an open dialog, Unload clearing the 2θ range, Save project reporting a failure, History skipping a Start that never searched, a repeated search failure reported once, the incremental Log, and the file:// and missing-database messages. Run with `node --test tests/check_ui_regressions.mjs`; no dependencies needed |
 | `tests/check_parser_regressions.mjs` | malformed input rejection, pdCIF tokenization, explicit-angle exports and consistent space-group identifiers |
-| `tests/check_project_regressions.mjs` | lossless project values, absence Sets and infinite margins, import validation and rollback, and escaped solution markup |
-| `tests/check_science_boundaries.mjs` | exact fits, uncertainty at the monoclinic 90° fold, geometric volumes and bounds after refinement, the line count of M(N), a zero offset larger than the tolerance, fits with no degree of freedom, R/P twins of a cubic lattice, and the zero held fixed in Refine |
-| `tests/check_convert.mjs` | Convert: every maximal subgroup of R-3c, Pnma and C2/c is named, a change of setting keeps the volume, a supergroup needs a metric that has its symmetry. Run with `node --test tests/check_convert.mjs` |
+| `tests/check_project_regressions.mjs` | lossless project values, absence Sets and infinite margins, import validation and rollback, escaped solution markup, history size accounting, oversized and malformed projects, and GPU-only systems never ticked without WebGPU |
+| `tests/check_science_boundaries.mjs` | exact fits, uncertainty at the monoclinic 90° fold, geometric volumes and bounds after refinement, the line count of M(N), a zero offset larger than the tolerance, fits with no degree of freedom, R/P twins of a cubic lattice, the zero held fixed in Refine, a wavelength of 0, line-list completeness against a full-sphere enumeration, uncertainties with near-zero off-diagonal terms, the volume uncertainty, singular normal equations, Niggli reduction of a cell with no volume, the bound on a fitted zero, and the indexed counts of Refine MC and swap cells |
+| `tests/check_convert.mjs` | Convert: every maximal subgroup of R-3c, Pnma and C2/c is named, a change of setting keeps the volume, a supergroup needs a metric that has its symmetry, an R subgroup in hexagonal axes keeps the R lattice, and the *Current space group* list offers only settings in Brutus's axes. Run with `node --test tests/check_convert.mjs` |
 | `tests/check_absences.mjs` | systematic-absence analysis on ideal patterns of fourteen space groups: centring, no violation for the true setting, the characteristic reflection conditions, independence of the zero correction. Run with `node --test tests/check_absences.mjs` (a few seconds) |
 | `tests/check_device_loss.mjs` | interruption bookkeeping, partial-result analysis, and protection from stale GPU/run callbacks |
-| `tests/regression_test.mjs` | Node regression tests of the crystallography code: known cubic, tetragonal, hexagonal and orthorhombic cells, Niggli reduction, error propagation against Monte Carlo, Kα₁ lines indexed with λ(Kα₁), and the final sieve keeping the most symmetric description of a lattice, or both when a less symmetric one fits clearly better (about three minutes) |
+| `tests/check_indexing_regressions.mjs` | the per-system share of the solution list, the in-run cut sparing earlier runs, cells the final sieve cannot rank, the run's own settings in the closing explanation (also after a device loss), worker-pool lifecycle and unreadable worker messages, the GPU pre-filter and NaN-safe shader range tests, Stop then Start while a shader compiles, and the 32-bit trial-index bound. Run with `node --test` |
+| `tests/check_io_regressions.mjs` | reading, loading and export: small intensities kept, bad points skipped rather than ending the scan, too-short files and loads overtaken by a run replacing nothing, UTF-16 files, header wavelengths (comma, nm), GSAS wavelength and FXYE export, pdCIF ranges without an increment, FullProf detection, export precision, CIF quoting and the volume s.u. Run with `node --test` |
+| `tests/check_sg_regressions.mjs` | Test Space Group margins: a falsified class is never decisive, a class with no comparably refined runner-up has no margin, and the impurity allowance forgives hard violations first. Run with `node --test` |
+| `tests/check_peaks_report.mjs` | peaks, plot and report: asking before hand-edited peaks are re-detected (Strip Kα₂, preset, typed λ), close peaks on fine-step data, table edits (height, invalid and duplicate 2θ), Cmd+click and Ctrl+drag, the panel divider, the d axis, Refine MC duplicates, and the PDF report (a failing analysis, local path, M(n) label, volume esd, overlays, changed-since-the-run, concurrent requests). Run with `node --test` |
+| `tests/regression_test.mjs` | Node regression tests of the crystallography code: known cubic, tetragonal, hexagonal and orthorhombic cells, Niggli reduction, error propagation against Monte Carlo (orthorhombic, monoclinic, hexagonal and triclinic, the volume included), Kα₁ lines indexed with λ(Kα₁), and the final sieve keeping the most symmetric description of a lattice, or both when a less symmetric one fits clearly better (about three minutes) |
 
 Run the scripts in `tests/` from the app folder, the one holding `index.html`
 (for example `node tests/check_pipeline.mjs`): `check_pipeline.mjs`,
@@ -388,7 +409,9 @@ if the browser serves an old crystallography file to the workers while the page
 runs a new one, the result is not an obvious caching error but, for example, a
 results table and a PDF report that disagree. The version is therefore written
 once, in `js/core/version.js` (`const APP_VERSION = '...'`). `index.html` loads
-`js/core/version.js` first and appends `APP_VERSION_QS` (`?v=<version>`) to each
+`js/core/version.js` first, never from the cache (with a `?t=` query unique to each load, so a stale copy
+cannot stamp the new build with the old number), starts the other scripts only once it has loaded (or
+shows the start-up error banner if it fails), and appends `APP_VERSION_QS` (`?v=<version>`) to each
 subsequent script; the same number reaches the workers, the shaders and
 `sg_ops.json`, and it is shown at the bottom right of the window and in the PDF
 report. Edit `APP_VERSION` in `js/core/version.js` after any change. The app
@@ -424,7 +447,7 @@ Original Brutus material is licensed under a
 
 Bundled third-party components keep their own terms; see [LICENCE](LICENCE).
 
-*This document and most of the code porting was done by an AI. Last updated: 28 October 2026.*
+*This document and most of the code porting was done by an AI. Last updated: 18 December 2026.*
 
 ## Manual space-group comparison
 
@@ -453,12 +476,13 @@ the **File** and **Solution** menus, **Report**, **Index** and a Dark switch.
 **File** contains pattern loading, pattern export, project saving/loading and
 unloading. **Solution** acts on the solution open in the Solutions tab and is
 disabled without one: **Refine** (Monte-Carlo; it reports each restart and can be
-stopped, keeping the best cell so far), **Test Space Group** (Space Group
+stopped, keeping the best cell so far; a cell already listed is selected, not added twice), **Test Space Group** (Space Group
 MC), **Convert…** (to a maximal subgroup, translationengleiche or klassengleiche,
 or to another group; the subgroup lists come from `sg_subgroups.js` and
 `sg_convert.js`, the cell is converted and its M(20) is the parent's),
 **Explore Space Group…**, **Export pdCIF** and **Erase** (the message that follows has
-an Undo button; Ctrl+Z does the same).
+an Undo button; Ctrl+Z does the same, except while a dialog is open). **Unload** returns
+the window to its opening state, the 2θ range included.
 
 The left panel is **Data** (pattern and its metadata, 2θ range, radiation, search
 parameters), **Peaks**, **Indexing** (crystal systems, GPU parameters) and
@@ -477,11 +501,13 @@ mouse-help tooltip. Opening a solution shows its Cell and Space group markers; c
 deselects it, which also switches the Solution menu off. A solution can hold several
 space groups; the radio button beside each one picks the group drawn on the plot.
 A closed solution row shows the free angles as well (β for monoclinic, all three for
-triclinic); an open one gives every refined parameter with its standard deviation,
-M(N) and F(N).
+triclinic); an open one gives every refined parameter with its standard deviation (the
+volume included), M(N) and F(N).
 **Report** prints the open solution only, or all listed solutions when none is open.
 Its parameter block is that of the last run (recorded when the search started), and says
-so; anything changed since is named on a line of its own.
+so; anything changed since is named on a line of its own (Kα₂ stripping and a peak list
+edited without changing its length included). The volume is printed with its standard
+deviation, and a report opened from a local copy prints "(local copy)" rather than its file path.
 The Log tab narrates each run: parameters, the plan, time and candidate cells of every
 crystal system, the sieve and the space-group analysis. During a run a thin bar under the
 title bar shows the progress, measured in trials (so the long monoclinic search is not
@@ -493,12 +519,13 @@ plot starts (at the left when the panels are swapped), then the open solution an
 the version (right).
 
 The version is written once, in `js/core/version.js` (`APP_VERSION`).
-`index.html` loads it first and stamps it on every script, worker, shader and the
-space-group file, and the window shows it at the bottom right.
+`index.html` loads it first, never from the cache, and stamps it on every script, worker,
+shader and the space-group file, and the window shows it at the bottom right.
 
 **Plot**, **Log** and **History** select result views. History records indexing
 runs and can restore their pattern, peaks, parameters and solutions (the Restore
-button is at the right of each entry). At 100 MB of history the program offers, once, to remove the oldest runs.
+button is at the right of each entry). A Start that ends before anything is searched (too
+few peaks, no runnable system, Stop during set-up) is not recorded. At 100 MB of history the program offers, once, to remove the oldest runs.
 It asks before saving a project larger than 10 MB, and before saving a report of
 more than 100 pages (these two only when you save). Every dialog and notice follows the light or dark theme
 of the window. Messages
@@ -511,4 +538,8 @@ and working patterns, edited peak list, solutions and selection, input settings,
 manual space-group comparison, plot bounds, log and run history. **Open
 project** restores it without rerunning peak detection or indexing. Projects
 are local JSON files; no data is uploaded. Finish or stop an indexing run before
-opening or saving a project. Pattern export remains a separate File command.
+opening or saving a project. A project larger than 500 MB is refused, as one the browser
+cannot read whole; a project that cannot be saved says why. Pattern export remains a separate
+File command: an irregular scan saved as GSAS is written as FXYE (`.fxye`), XY/CSV/DAT keep
+2θ to six decimals and intensities to ten significant figures, and the pdCIF carries the
+volume with its standard uncertainty.

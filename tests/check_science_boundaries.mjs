@@ -287,3 +287,153 @@ test('Refine run one restart at a time gives the cell of the single call', () =>
     assert.ok(result.whole, 'the refinement improves on the parent');
     assert.deepEqual([...result.stepped], [...result.whole]);
 });
+
+test('a wavelength of 0 or a range of 0 gives no lines instead of an endless loop', () => {
+    const context = science();
+    const counts = vm.runInContext(`['cubic','tetragonal','hexagonal','orthorhombic','monoclinic','triclinic'].flatMap(system => {
+        const cell = {system, a:5, b:6, c:7, beta:100, alpha:85, gamma:95};
+        return [generateHKL_for_analysis(cell, 0, 60).length, generateHKL_for_analysis(cell, 0, 60, 'q_only').length,
+                generateHKL_for_analysis(cell, 1.54, 0).length, generateHKL_for_analysis(cell, -1.54, 60).length];
+    })`, context, { timeout: 5000 });
+    assert.ok(counts.every(n => n === 0), JSON.stringify(counts));
+});
+
+test('every line up to 2-theta max is generated, as a full-sphere enumeration finds it', () => {
+    const context = science();
+    const result = vm.runInContext(`(() => {
+        const wl = 1.54056, out = [];
+        const cells = [
+            {system:'cubic', a:5.43}, {system:'tetragonal', a:4.59, c:2.96}, {system:'hexagonal', a:3.25, c:5.21},
+            {system:'orthorhombic', a:8.48, b:5.40, c:6.96},
+            {system:'monoclinic', a:9.1, b:6.2, c:11.4, beta:117}, {system:'monoclinic', a:7.3, b:5.1, c:6.4, beta:93.5},
+            {system:'triclinic', a:6.1, b:7.3, c:8.9, alpha:84, beta:99, gamma:105}];
+        for (const cell of cells) for (const tthMax of [40, 95, 170]) {
+            const full = {b: cell.a, c: cell.a, alpha: 90, beta: 90, gamma: cell.system === 'hexagonal' ? 120 : 90, ...cell};
+            const Gs = invert3x3(metricFromCell(full));
+            const dMin = wl / (2 * Math.sin(tthMax * Math.PI / 360)), qMax = 1 / (dMin * dMin);
+            const H = Math.ceil(Math.max(full.a, full.b, full.c) / dMin) + 2, qs = [];
+            for (let h = -H; h <= H; h++) for (let k = -H; k <= H; k++) for (let l = -H; l <= H; l++) {
+                if (!h && !k && !l) continue;
+                const v = [h, k, l]; let q = 0;
+                for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) q += v[i] * Gs[i][j] * v[j];
+                if (q <= qMax) qs.push(2 * Math.asin(Math.min(1, wl * Math.sqrt(q) / 2)) * DEG);
+            }
+            qs.sort((x, y) => x - y);
+            let lines = 0, last = -1;
+            for (const t of qs) if (lines === 0 || t - last > BRUTUS_LIMITS.hkl.lineMergeToleranceDeg) { lines++; last = t; }
+            const generated = generateHKL_for_analysis(cell, wl, tthMax).filter(r => r.tth <= tthMax).length;
+            const qOnly = Array.from(generateHKL_for_analysis(cell, wl, tthMax, 'q_only')).filter(q => q <= qMax).length;
+            if (generated !== lines || qOnly !== lines) out.push({cell, tthMax, generated, qOnly, lines});
+        }
+        return JSON.stringify(out);
+    })()`, context);
+    assert.equal(result, '[]');
+});
+
+test('uncertainties do not collapse when an off-diagonal parameter is tiny but not zero', () => {
+    const context = science();
+    const result = vm.runInContext(`(() => {
+        const cov = s => s.map((_, i) => s.map((_, j) => i === j ? 1e-8 : 0));
+        const mono = [1e-6, 1e-11, 1e-12, 3e-13, 1e-14, 0].map(D => {
+            const solution = [0.04, 0.04, 0.04, D];
+            return propagateErrors('monoclinic', {solution, covarianceMatrix: cov(solution)}, extractCellFromFit(solution, 'monoclinic')).s_beta;
+        });
+        const tri = [1e-6, 1e-12, 1e-13].map(p => {
+            const solution = [0.04, 0.03, 0.02, p, p, p];
+            const e = propagateErrors('triclinic', {solution, covarianceMatrix: cov(solution)}, extractCellFromFit(solution, 'triclinic'));
+            return [e.s_alpha, e.s_beta, e.s_gamma];
+        });
+        return { mono, tri };
+    })()`, context);
+    const expected = 180 / Math.PI * Math.sqrt(1e-8) / 0.08;
+    for (const s of result.mono) assert.ok(Math.abs(s / expected - 1) < 1e-4, JSON.stringify(result.mono));
+    for (const row of result.tri) row.forEach((s, i) => assert.ok(Math.abs(s / result.tri[0][i] - 1) < 1e-3, JSON.stringify(result.tri)));
+});
+
+test('the volume uncertainty follows the cell: cubic 3a^2 s(a), and the fit covariance elsewhere', () => {
+    const context = science();
+    const result = vm.runInContext(`(() => {
+        const cov = (n, v) => Array.from({length: n}, (_, i) => Array.from({length: n}, (_, j) => i === j ? v : 0));
+        const cubicSol = [1 / 25, 0.001];                       // a = 5, zero column
+        const cubicFit = {solution: cubicSol, covarianceMatrix: cov(2, 1e-10)};
+        const cubic = propagateErrors('cubic', cubicFit, extractCellFromFit(cubicSol, 'cubic'));
+        // Hexagonal: V = (sqrt3/2) a^2 c with a = A^-1/2, c = C^-1/2, so
+        // s(V)/V = sqrt((s(A)/A)^2 + (s(C)/2C)^2) for independent A, C.
+        const A = 1 / 3.25 ** 2, C = 1 / 5.21 ** 2;
+        const hex = propagateErrors('hexagonal', {solution: [A, C], covarianceMatrix: cov(2, 1e-10)},
+            extractCellFromFit([A, C], 'hexagonal'));
+        const hexV = Math.sqrt(3) / 2 * 3.25 ** 2 * 5.21;
+        return { cubic, hex, hexExpected: hexV * Math.sqrt((1e-5 / A) ** 2 + (1e-5 / (2 * C)) ** 2) };
+    })()`, context);
+    assert.ok(Math.abs(result.cubic.s_V / (3 * 25 * result.cubic.s_a) - 1) < 1e-6, JSON.stringify(result.cubic));
+    assert.ok(Number.isFinite(result.cubic.s_zero), 'the zero keeps its own uncertainty');
+    assert.ok(Math.abs(result.hex.s_V / result.hexExpected - 1) < 1e-6, JSON.stringify(result));
+});
+
+test('an exactly singular normal matrix is singular at any scale of the weights', () => {
+    const context = science();
+    const result = vm.runInContext(`[1, 216, 1e6].map(scale => {
+        // Every pair has h = k: the a* and b* columns are the same column.
+        const hkls = [[1,1,0],[1,1,1],[2,2,1],[3,3,2],[4,4,1],[5,5,3],[6,6,2],[7,7,4],[8,8,1],[9,9,2]];
+        const q = hkls.map(([h, k, l]) => h * h / 400 + k * k / 400.04 + l * l / 225);
+        const rows = hkls.map(x => getLSDesignRow(x, 'orthorhombic'));
+        const w = ls_weights_for_2theta(q.map(v => 2 * Math.asin(1.54 * Math.sqrt(v) / 2))).map(x => x * scale);
+        return solveLeastSquares(rows, q.map((v, i) => v * (1 + 1e-5 * Math.sin(i))), w);
+    })`, context);
+    assert.deepEqual([...result], [null, null, null]);
+});
+
+test('Niggli reduction of a cell with no volume is reported unconverged, at once', () => {
+    const context = science();
+    const result = vm.runInContext(`[
+        {a:NaN, b:5, c:5, alpha:90, beta:90, gamma:90}, {a:0, b:5, c:5, alpha:90, beta:90, gamma:90},
+        {a:5, b:5, c:5, alpha:90, beta:90, gamma:180}, {a:5, b:5, c:5, alpha:120, beta:120, gamma:120},
+        {a:5, b:6, c:7, alpha:90, beta:105, gamma:90}].map(cell => {
+            const r = niggliReduceFromCell(cell);
+            return { converged: r.converged, iterations: r.iterations };
+        })`, context);
+    assert.deepEqual([...result.slice(0, 4).map(r => r.converged)], [false, false, false, false]);
+    assert.ok(result.slice(0, 4).every(r => r.iterations === 0), JSON.stringify(result));
+    assert.equal(result[4].converged, true);
+});
+
+test('a fitted zero beyond the Refine MC bound is rejected, not posted', () => {
+    const context = science();
+    const result = vm.runInContext(`(() => { ${STATE_SETUP}
+        const wavelength = 1.54056, a = 3.0;
+        const lines = generateHKL_for_analysis({system:'cubic', a}, wavelength, 125);
+        return [0.8, 1.3].map(zero => {
+            const peaks = lines.map(r => ({ tth: r.tth + zero, intensity: 100 })).filter(p => p.tth < 125);
+            const state = mkState(peaks, wavelength), posted = [];
+            // A 2-theta error wider than the offset, so zero = 0 pairs every line.
+            refineAndTestSolution({system:'cubic', a}, {peaks, wavelength, tth_error: 1.5, max_volume: 1000,
+                impurity_peaks: 0, refineZero: true}, state, m => { if (m.type === 'solution') posted.push(m.payload); });
+            return { zero: posted[0] ? posted[0].zero_correction : null, rejected: state.diag.zeroOutOfRange || 0 };
+        });
+    })()`, context);
+    assert.ok(Math.abs(result[0].zero - 0.8) < 0.02, JSON.stringify(result));
+    assert.equal(result[1].zero, null, JSON.stringify(result));
+    assert.equal(result[1].rejected, 1);
+});
+
+test('Refine MC and swap-search cells carry the indexed counts a refined cell carries', () => {
+    const context = science();
+    const result = vm.runInContext(`(() => { ${STATE_SETUP}
+        const wavelength = 1.54056;
+        const truth = {system:'orthorhombic', a:8.4782, b:5.3980, c:6.9580, alpha:90, beta:90, gamma:90};
+        const rng = lcg(5);
+        const peaks = generateHKL_for_analysis(truth, wavelength, 70).slice(0, 26).map(r => ({ tth: r.tth + rng() * 0.02, intensity: 1 }));
+        const data = {peaks, wavelength, tth_error: 0.04, max_volume: 1000, impurity_peaks: 0, refineZero: true};
+        const parent = {...truth, a: 8.4790, b: 5.3975, c: 6.9588, volume: 8.4790 * 5.3975 * 6.9588, zero_correction: 0};
+        const state = mkState(peaks, wavelength);
+        const mc = monteCarloRefineCell(parent, data, state, { iterations: 300, restarts: 4 });
+        const tolFn = idx => get_q_tolerance(idx, state.tth_obs_rad, wavelength, 0.04);
+        const swap = _swapEvalFoM(truth, { wavelength, qMax: state.q_max, peaks: state.peaks_sorted_by_q,
+            N20: 20, impurityPeaks: 0, tolFn });
+        return { mc: mc && [mc.idx_20, mc.idx_all, mc.n_20, mc.n_all], swap: swap && [swap.idx_20, swap.idx_all, swap.n_20, swap.n_all] };
+    })()`, context);
+    for (const counts of [result.mc, result.swap]) {
+        assert.ok(counts && counts.every(Number.isFinite), JSON.stringify(result));
+        assert.ok(counts[0] <= counts[2] && counts[1] <= counts[3] && counts[0] > 0, JSON.stringify(result));
+    }
+});

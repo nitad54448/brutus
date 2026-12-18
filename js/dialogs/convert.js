@@ -12,7 +12,7 @@
 
 const convertDlg = document.getElementById('convert-dialog');
 const convertEl = id => document.getElementById(id);
-const convertState = { sol: null, from: null, mode: 'sub', rows: [], picked: -1, token: 0 };
+const convertState = { sol: null, from: null, mode: 'sub', rows: [], picked: -1, token: 0, naming: false };
 const CONVERT_SYSTEMS = { cubic: ['cubic'], tetragonal: ['tetragonal'], hexagonal: ['hexagonal', 'trigonal'],
     orthorhombic: ['orthorhombic'], monoclinic: ['monoclinic'], triclinic: ['triclinic'] };
 const CENTRING_MULTIPLICITY = { P: 1, A: 2, B: 2, C: 2, I: 2, F: 4, R: 3 };
@@ -68,9 +68,14 @@ const convertFillPicker = (select, entries, filter, keep) => {
     if (keep && shown.some(e => e.setting.setting_id === keep)) select.value = keep;
 };
 const convertEntry = id => manualSG.entries.find(e => e.setting.setting_id === id) || null;
+// The "from" group describes the cell AS IT IS, so only settings written for
+// the axes this program produces qualify: b-unique monoclinic, R groups in
+// hexagonal axes (sgSettingAxesMatch, js/crystallography/sg-ranking.js). A
+// c-unique P112/m offered for a b-unique cell gave eight "subgroup" rows with
+// gamma = 103 and a triclinic child carrying P12/m1.
 const convertCompatible = () => {
-    const allowed = CONVERT_SYSTEMS[convertState.sol.system] || [];
-    return manualSG.entries.filter(e => allowed.includes(e.group.crystal_system));
+    const system = convertState.sol.system, allowed = CONVERT_SYSTEMS[system] || [];
+    return manualSG.entries.filter(e => allowed.includes(e.group.crystal_system) && sgSettingAxesMatch(e.setting, system));
 };
 
 function openConvertDialog() {
@@ -103,11 +108,14 @@ function convertRender() {
     out.innerHTML = `<table>${head}<tbody>${rows.map((r, i) => `<tr data-row="${i}" class="${i === convertState.picked ? 'picked' : ''}">` +
         `<td><input type="radio" name="convert-pick" ${i === convertState.picked ? 'checked' : ''} aria-label="Choose"></td>` +
         `<td>${r.relation}${r.copies > 1 ? ` (×${r.copies} equivalent)` : ''}</td><td>${r.name || '<i>not named</i>'}</td><td>${r.basis}</td><td>${convertCellText(r.cell)}</td><td>${getVolumeTriclinic(r.cell).toFixed(1)}</td></tr>`).join('')}</tbody></table>`;
-    convertEl('convert-apply').disabled = convertState.picked < 0;
+    // Not while the subgroups are still being named: a row applied mid-naming
+    // was added unnamed, in its reduced basis, although its name was seconds
+    // away (and closing the dialog then stopped the naming for good).
+    convertEl('convert-apply').disabled = convertState.picked < 0 || convertState.naming;
 }
 async function convertRun() {
     const token = ++convertState.token;
-    convertState.rows = []; convertState.picked = -1;
+    convertState.rows = []; convertState.picked = -1; convertState.naming = false;
     convertEl('convert-apply').disabled = true; convertRender();
     const from = convertEntry(convertEl('convert-from').value);
     convertState.from = from;
@@ -193,7 +201,7 @@ async function convertSubgroups(token, from, fromOps, cell) {
             P: basis.B, p: [0, 0, 0], basis: SGConvert.formatBasis(basis.B), cell: nc, name: '', entry: null });
     }
     base.sort((x, y) => (x.kind === 't' ? 0 : 1) - (y.kind === 't' ? 0 : 1) || x.index - y.index);
-    convertState.rows = base; convertRender();
+    convertState.rows = base; convertState.naming = true; convertRender();
     const t0 = performance.now();
     const centring = convertCentringMatrices();
     const rotCount = (ops) => new Set(ops.map(o => o.r.join(','))).size;
@@ -228,11 +236,12 @@ async function convertSubgroups(token, from, fromOps, cell) {
                 break;
             }
             await convertYield();
-            if (performance.now() - t0 > BRUTUS_LIMITS.conversion.namingTimeMs) { status.textContent = `Naming stopped after ${BRUTUS_LIMITS.conversion.namingTimeMs / 1000} s; the remaining subgroups are listed without a name.`; convertMerge(); convertRender(); return; }
+            if (performance.now() - t0 > BRUTUS_LIMITS.conversion.namingTimeMs) { status.textContent = `Naming stopped after ${BRUTUS_LIMITS.conversion.namingTimeMs / 1000} s; the remaining subgroups are listed without a name.`; convertState.naming = false; convertMerge(); convertRender(); return; }
         }
         convertRender();
     }
     if (token !== convertState.token) return;
+    convertState.naming = false;
     convertMerge(); convertRender();
     status.textContent = `${convertState.rows.length} maximal subgroups of ${from.label}. Choose one and press Add as solution.`;
 }
@@ -256,9 +265,21 @@ async function convertOther(token, from, fromOps, cell) {
 }
 
 // ---- adding the result ----------------------------------------------------
+// The lattice flag a converted cell carries. An R group in hexagonal axes IS an
+// R cell (latticeLineFilter, js/crystallography/hkl.js): R-3, R32 and R3c, the
+// t-subgroups of R-3c, keep the parent's very cell, and stripping the flag made
+// them primitive hexagonal -- P ticks, no R badge, P refinement -- beside an
+// M(20) carried over from the R lines. Anything else (a decentring to P-3c1,
+// an unnamed subgroup, another system) is primitive. A rhombohedral-axes
+// setting ('3*') is a primitive cell and gets no flag.
+function convertLatticeFor(system, entry) {
+    if (system !== 'hexagonal' || !entry || !entry.setting) return null;
+    const letter = String(entry.setting.centering || entry.setting.symbol || '').charAt(0);
+    return (letter === 'R' && !String(entry.setting.hall || '').includes('3*')) ? 'R' : null;
+}
 function convertApply() {
     const row = convertState.rows[convertState.picked], parent = convertState.sol, from = convertState.from;
-    if (!row || !parent) return;
+    if (!row || !parent || convertState.naming) return;
     const cell = row.cell, system = convertClassify(cell), child = { ...parent };
     for (const key of ['sgClass', 'sgMembers', 'sgHall', 'sgSettingId', 'sgConditions', 'sgEvidence', 'sgMargin', 'analysis', 'mcPolished', 'mcFrom', 'lattice',
         '_niggli', '_symAlt', '_symAltOf', 'spaceGroup', 'spaceGroups', 'simSG', 'errors']) delete child[key];
@@ -279,6 +300,8 @@ function convertApply() {
     } else if (system === 'monoclinic') {
         delete child.alpha; delete child.gamma;
     }
+    const lattice = convertLatticeFor(system, row.entry);
+    if (lattice) child.lattice = lattice;
     child.volume = getVolume(child);
     if (row.entry) {
         addSolutionSG(child, { label: row.entry.label, symbol: row.entry.setting.hm || row.entry.setting.symbol, number: Number(row.entry.group.number),

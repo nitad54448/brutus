@@ -177,11 +177,23 @@ function refineAndTestSolution( initialParams, data, state, postMessage_func ) {
             if (!result) pair_and_fit(0);   // record the zero-offset failure reason once
         }
         // Round 2 (only when refining zero): re-pair using the round-1 estimate.
+        // It is kept only if it pairs at least as many peaks: a poor first
+        // zero re-paired fewer lines and still replaced round 1.
         if (result && refineZero) {
             const z1_deg = result.fit.solution[result.fit.solution.length - 1] * DEG;
             if (Math.abs(z1_deg) > 1e-4) {
                 const result2 = pair_and_fit(z1_deg);
-                if (result2) result = result2;
+                if (result2 && result2.indexed_pairs.length >= result.indexed_pairs.length) result = result2;
+            }
+        }
+
+        // A fitted zero beyond the bound Refine MC applies (polishZeroMax) is a
+        // lattice misfit absorbed by the zero column, not a misalignment.
+        if (result && refineZero) {
+            const z_deg = result.fit.solution[result.fit.solution.length - 1] * DEG;
+            if (!(Math.abs(z_deg) <= BRUTUS_LIMITS.monteCarlo.polishZeroMax)) {
+                bump('zeroOutOfRange');
+                return exitFunction();
             }
         }
 

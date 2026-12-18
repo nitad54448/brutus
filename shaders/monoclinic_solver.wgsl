@@ -212,21 +212,24 @@ fn extractCell(params: Vec4) -> RawMonoSolution {
     let A: f32 = params[0]; let B: f32 = params[1]; 
     let C: f32 = params[2]; let D: f32 = params[3]; 
 
-    if (A <= 1e-12 || B <= 1e-12 || C <= 1e-12) { return RawMonoSolution(0.0, 0.0, 0.0, 0.0); }
+    // Every gate is written as a POSITIVE test, as in highsym_solver.wgsl: a
+    // NaN fails every comparison, so `x < min || x > max` let a NaN through
+    // all of them and on to the candidate buffer.
+    if (!(A > 1e-12) || !(B > 1e-12) || !(C > 1e-12)) { return RawMonoSolution(0.0, 0.0, 0.0, 0.0); }
 
     let det_AC = 4.0 * A * C;
     let D_sq = D * D;
-    if (D_sq >= det_AC) { return RawMonoSolution(0.0, 0.0, 0.0, 0.0); }
+    if (!(D_sq < det_AC)) { return RawMonoSolution(0.0, 0.0, 0.0, 0.0); }
 
     let cosBeta_calc = -D / (2.0 * sqrt(A*C));
-    if (abs(cosBeta_calc) >= 1.0) { return RawMonoSolution(0.0, 0.0, 0.0, 0.0); }
+    if (!(abs(cosBeta_calc) < 1.0)) { return RawMonoSolution(0.0, 0.0, 0.0, 0.0); }
 
     var beta_calc = acos(cosBeta_calc) * DEG;
     if (beta_calc < 90.0) { beta_calc = 180.0 - beta_calc; }
-    if (beta_calc > config.f_params2.w) { return RawMonoSolution(0.0, 0.0, 0.0, 0.0); }
+    if (!(beta_calc <= config.f_params2.w)) { return RawMonoSolution(0.0, 0.0, 0.0, 0.0); }
 
-    let sinBetaSq = 1.0 - cosBeta_calc * cosBeta_calc; 
-    if (sinBetaSq <= 1e-6) { return RawMonoSolution(0.0, 0.0, 0.0, 0.0); }
+    let sinBetaSq = 1.0 - cosBeta_calc * cosBeta_calc;
+    if (!(sinBetaSq > 1e-6)) { return RawMonoSolution(0.0, 0.0, 0.0, 0.0); }
 
     let a_val = 1.0 / sqrt(A * sinBetaSq);
     let b_val = 1.0 / sqrt(B);
@@ -234,8 +237,8 @@ fn extractCell(params: Vec4) -> RawMonoSolution {
 
     let min_ax = config.f_params2.x;
     let max_ax = config.f_params2.y;
-    if (a_val < min_ax || a_val > max_ax || b_val < min_ax || b_val > max_ax || c_val < min_ax || c_val > max_ax) { 
-        return RawMonoSolution(0.0, 0.0, 0.0, 0.0); 
+    if (!(a_val >= min_ax && a_val <= max_ax && b_val >= min_ax && b_val <= max_ax && c_val >= min_ax && c_val <= max_ax)) {
+        return RawMonoSolution(0.0, 0.0, 0.0, 0.0);
     }
     
     let volume = a_val * b_val * c_val * sqrt(sinBetaSq);
@@ -250,7 +253,7 @@ fn extractCell(params: Vec4) -> RawMonoSolution {
     if (vol_diag < atomicLoad(&solution_counter[2])) { atomicMin(&solution_counter[2], vol_diag); }
     if (vol_diag > atomicLoad(&solution_counter[3])) { atomicMax(&solution_counter[3], vol_diag); }
 
-    if (volume < config.f_params2.z || volume > config.f_params.z) { 
+    if (!(volume >= config.f_params2.z && volume <= config.f_params.z)) {
          return RawMonoSolution(0.0, 0.0, 0.0, 0.0);
     }
 

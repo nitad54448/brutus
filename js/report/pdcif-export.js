@@ -53,7 +53,8 @@ const generatePdCIF = (sol) => {
     cif += `_cell_angle_alpha    ${withSu(sol.alpha ?? 90, sig.s_alpha, 3)}\n`;
     cif += `_cell_angle_beta     ${withSu(sol.beta ?? 90, sig.s_beta, 3)}\n`;
     cif += `_cell_angle_gamma    ${withSu(sol.gamma ?? (sol.system === 'hexagonal' ? 120 : 90), sig.s_gamma, 3)}\n`;
-    cif += `_cell_volume         ${sol.volume.toFixed(3)}\n\n`;
+    // The volume carries its s.u. too (s_V, propagated from the cell's).
+    cif += `_cell_volume         ${withSu(sol.volume, sig.s_V, 3)}\n\n`;
     
     // --- Space group -------------------------------------------------
     //
@@ -76,10 +77,13 @@ const generatePdCIF = (sol) => {
     const toAsciiSg = (t) => String(t == null ? '' : t)
         .replace(/[\u2080-\u2089]/g, d => String(d.charCodeAt(0) - 0x2080))
         .replace(/[\u2212\u2013\u2014]/g, '-')
-        .replace(/'/g, '')
         // Labels can come from a project file; a line break would end the
         // '#' comment and let the rest be read as CIF data.
         .replace(/[\r\n]+/g, ' ');
+    // A CIF value in the quotes it does not contain. Apostrophes used to be
+    // deleted to make single quotes safe, which would change any symbol
+    // that carries one (Hall's 2' axis); with both kinds, a text field.
+    const cifQuote = (v) => !v.includes("'") ? `'${v}'` : !v.includes('"') ? `"${v}"` : `\n;${v}\n;`;
 
     // The group simulated on the plot (the one the user last chose) is the one written; the others go in the notes.
     const chosenAll = solutionSGs(sol);
@@ -119,8 +123,11 @@ const generatePdCIF = (sol) => {
                              sol.sgMembers.map(toAsciiSg).join(', ')
                            : ''));
         }
-        if (typeof sol.sgMargin === 'number' && sol.sgMargin !== Infinity) {
-            notes.push(sol.sgMargin >= decisiveNats
+        // null: Test Space Group ran but no other class was refined as far as
+        // this one, so there is no margin -- not decisive, and said so.
+        const noMargin = sol.sgMargin === null && !!sol.sgClass;
+        if ((typeof sol.sgMargin === 'number' && sol.sgMargin !== Infinity) || noMargin) {
+            notes.push(!noMargin && sol.sgMargin >= decisiveNats
                 ? `Margin over the runner-up: ${sol.sgMargin.toFixed(1)} nats (decisive).`
                 : `NOT DECISIVE: ${sgMarginSummary(sol.sgMargin).text} ` +
                   `(${decisiveNats.toFixed(1)} needed). Treat the symbol as one of several.`);
@@ -141,9 +148,9 @@ const generatePdCIF = (sol) => {
     const sgHall = toAsciiSg(chosenSg ? chosenSg.hall : sol.sgHall).trim() || null;
 
     for (const line of notes) cif += `# ${line}\n`;
-    cif += `_space_group_name_H-M_alt       ${sgName ? `'${sgName}'` : '?'}\n`;
+    cif += `_space_group_name_H-M_alt       ${sgName ? cifQuote(sgName) : '?'}\n`;
     cif += `_space_group_IT_number          ${sgNumber != null ? sgNumber : '?'}\n`;
-    if (sgHall) cif += `_space_group_name_Hall          '${sgHall}'\n`;
+    if (sgHall) cif += `_space_group_name_Hall          ${cifQuote(sgHall)}\n`;
     cif += `\n`;
 
     cif += `_pd_calib_2theta_offset         ${pdCifOffset.toFixed(5)}\n\n`;
@@ -201,7 +208,7 @@ const generatePdCIF = (sol) => {
                    `${toAsciiSg(sol.sgClass)} was resolved, which is not a single space group. ` +
                    `The cell is complete; the candidate groups are listed in a comment.`,
                    'info', 9000);
-    } else if (typeof sol.sgMargin === 'number' && sol.sgMargin < decisiveNats) {
+    } else if ((typeof sol.sgMargin === 'number' && sol.sgMargin < decisiveNats) || sol.sgMargin === null) {
         showStatus(`pdCIF exported with space group ${sgName}, but Test Space Group was ` +
                    `NOT decisive (${sgMarginSummary(sol.sgMargin).text}). The file ` +
                    `records that; treat the symbol as one of several.`, 'info', 9000);

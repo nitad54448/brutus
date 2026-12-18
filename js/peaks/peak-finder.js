@@ -218,7 +218,9 @@ return mad * 1.4826;
 };
 
     const noiseSrc = rangeView.length >= 10 ? rangeView : backgroundCorrected;
-    const adaptiveThreshold = Math.max(minAbsoluteHeight, calculateNoiseLevel(noiseSrc) * 3);
+    // Once per call: the prominence filter below uses the same floor.
+    const noiseFloor = calculateNoiseLevel(noiseSrc) * 3;
+    const adaptiveThreshold = Math.max(minAbsoluteHeight, noiseFloor);
     const localMaxIndices = [];
     // Restrict the local-max scan to the slider range so out-of-range
     // structure cannot produce candidates that get filtered out later
@@ -260,7 +262,6 @@ return mad * 1.4826;
         // finding the far side of the pattern, and an unbounded walk makes
         // this O(n) per peak on a scan with few maxima.
         const WALK_LIMIT = Math.max(200, Math.ceil(n / 20));
-        const noiseFloor = calculateNoiseLevel(noiseSrc) * 3;
         survivingMaxima = localMaxIndices.filter(idx => {
             const h = smoothed[idx];
             if (!(h > 0)) return false;
@@ -354,7 +355,7 @@ if (denominator < -1e-10) {
         }
 
 
-        refinedPeaks.push({ ...peak, tth: refinedTth });
+        refinedPeaks.push({ ...peak, tth: refinedTth, step: avgStep });
     }
     
 
@@ -379,7 +380,9 @@ if (denominator < -1e-10) {
     const presetForMerge = stripOn ? null : getActiveKa2Preset();
     const FLOOR = BRUTUS_LIMITS.peak.positionToleranceFloor; // never tighter than this
     const CEIL  = BRUTUS_LIMITS.peak.positionToleranceCeiling; // never looser than this
-    const mergeThresholdAt = (tthDeg) => {
+    const FINE_STEP = BRUTUS_LIMITS.peak.mergeFineStepDeg;
+    const STEP_MULTIPLE = BRUTUS_LIMITS.peak.mergeStepMultiple;
+    const mergeThresholdAt = (tthDeg, step) => {
         const baseScale = 0.02 + 0.001 * tthDeg; // gentle linear ramp
         let mt = Math.min(CEIL, Math.max(FLOOR, baseScale));
         if (presetForMerge) {
@@ -393,13 +396,22 @@ if (denominator < -1e-10) {
                 mt = Math.max(FLOOR, Math.min(mt, 0.45 * split));
             }
         }
+        // Fine-step scans (synchrotron, high-resolution lab). The windows
+        // above are set for a lab step of 0.01-0.02 deg; at up to 0.10 deg
+        // they merged genuinely resolved reflections 0.03-0.1 deg apart and
+        // kept only the stronger. Two distinct maxima are at least two
+        // channels apart and the parabolic refinement moves each by under two
+        // steps, so a numerical duplicate lies within a few steps: below the
+        // fine-step limit the window is also held to that. At a step of
+        // 0.009 deg or more nothing changes.
+        if (step > 0 && step < FINE_STEP) mt = Math.min(mt, STEP_MULTIPLE * step);
         return mt;
     };
 
     for (const peak of refinedPeaks) {
         if (finalPeaks.length === 0) { finalPeaks.push(peak); continue; }
         const last = finalPeaks[finalPeaks.length - 1];
-        const mt = mergeThresholdAt(last.tth);
+        const mt = mergeThresholdAt(last.tth, last.step);
         if (Math.abs(peak.tth - last.tth) >= mt) {
             finalPeaks.push(peak);
         } else if (peak.height > last.height) {

@@ -98,6 +98,8 @@ function _swapCheapFit(labels, ctx) {
     if (refineZero) cell.zero_correction = fit.solution[fit.solution.length - 1] * DEG;
     else if (ctx.z) cell.zero_correction = ctx.z;
 
+    // The same bound on a fitted zero as refineAndTestSolution and Refine MC.
+    if (refineZero && !(Math.abs(cell.zero_correction) <= BRUTUS_LIMITS.monteCarlo.polishZeroMax)) return null;
     if (!cellWithinPhysicalLimits(cell, ctx.data, maxVolume)) return null;
     cell.volume = getVolume(cell);
     cell.nPaired = M.length;
@@ -126,7 +128,8 @@ function _swapEvalFoM(cell, ctx) {
     };
 
     const n20 = Math.min(N20, nAll);
-    const f20 = calculateFiguresOfMerit(qCalc, mk(n20), impurityPeaks, tolFn, wavelength);
+    const peaks20 = mk(n20);
+    const f20 = calculateFiguresOfMerit(qCalc, peaks20, impurityPeaks, tolFn, wavelength);
     if (!(f20.m20 > 0)) return null;
     const allPeaks = mk(nAll);
     const fAll = calculateFiguresOfMerit(qCalc, allPeaks, impurityPeaks, tolFn, wavelength);
@@ -138,10 +141,14 @@ function _swapEvalFoM(cell, ctx) {
         if (j >= 0 && j < qCalc.length && Math.abs(p.q - qCalc[j]) < tolFn(p.original_index)) nIdxAll++;
     }
 
+    // idx_20 / idx_all: the indexed counts refineAndTestSolution posts, which
+    // the solution panel shows ("Indexed n of the first 20"). Swap children
+    // used to arrive without them.
     return {
         m20: f20.m20, fN_20: f20.fN, n_20: n20,
         m_all: fAll.m20, fN_all: fAll.fN, n_all: nAll,
         n_idx_all: nIdxAll,
+        idx_20: countIndexedPeaks(qCalc, peaks20, tolFn), idx_all: nIdxAll,
     };
 }
 // One round of the search: enumerate candidate labellings around `sol`, refit,

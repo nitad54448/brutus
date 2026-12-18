@@ -23,7 +23,7 @@ function harness(init = async () => {}) {
         applyFinalSieve(cells) { counters.sieved++; return cells; },
         perfStart:() => () => {}, showStatus(){}, sortSolutions(){}, updateSolutionsTable(){},
         updateStartIndexingButtonState(){}, getWavelength:() => 1.54056,
-        getTthError:() => 0.03,getImpurityPeaks:() => 0,
+        getTthError:() => 0.03,getImpurityPeaks:() => 0,getMaxVolume:() => 2000,
         WebGPUEngine:class {
             constructor() {this.usable = true;}
             init() {return init();}

@@ -154,6 +154,47 @@ test('a version-2 project stores each pattern once and restores every run', () =
     assert.ok(out.measured < out.inline / 3, `${out.measured} vs ${out.inline}`);
 });
 
+test('history size is kept run by run, and pruning measures each run once', () => {
+    const { run } = harness();
+    const out = JSON.parse(run(`(() => {
+        const history = [], tracked = [];
+        let total = 0;
+        for (let i = 0; i < 6; i++) {
+            // Two patterns, three runs each: a run shares the arrays of the earlier ones.
+            const n = i < 3 ? 400 : 500, shift = i < 3 ? 0 : 1;
+            fullExperimentalData = { tth: Array.from({ length: n }, (_, k) => 10 + shift + k * 0.01), intensity: Array.from({ length: n }, (_, k) => k % 97) };
+            workingExperimentalData = fullExperimentalData;
+            calculatedBackground = fullExperimentalData.intensity.map(v => v / 2);
+            total += appendWorkspaceHistory(history, new Date(2026, 0, i + 1).toISOString(), captureWorkspace());
+            tracked.push(Math.abs(total - workspaceHistoryBytes(history)) <= history.length + 1);
+        }
+        const latest = history.at(-1), size = workspaceHistoryBytes(history);
+        const left = pruneWorkspaceHistory(history, size / 2);
+        const single = [latest], leftSingle = pruneWorkspaceHistory(single, 0);
+        return JSON.stringify({ tracked, kept: history.length, latest: history.at(-1) === latest,
+            matches: Math.abs(left - workspaceHistoryBytes(history)) <= history.length + 1,
+            single: single.length, leftSingle: leftSingle > 0 });
+    })()`));
+    assert.ok(out.tracked.every(Boolean), 'the running size agrees with a full measurement after every run');
+    assert.ok(out.kept < 6 && out.kept >= 1);
+    assert.equal(out.latest, true, 'the latest run is always kept');
+    assert.equal(out.matches, true, 'the pruned size agrees with a full measurement (shared arrays counted while held)');
+    assert.equal(out.single, 1);
+    assert.equal(out.leftSingle, true);
+});
+
+test('a project whose pattern is not an object is reported as invalid data', () => {
+    const { run } = harness();
+    const message = run(`(() => {
+        const json = packWorkspaceProject(captureWorkspace(), [], []);
+        const project = JSON.parse(json, workspaceJsonReviver);
+        project.state.full = 'not a pattern';
+        try { unpackWorkspaceProject(project); validateWorkspace(project.state); return 'accepted'; }
+        catch (error) { return error.message; }
+    })()`);
+    assert.match(message, /Invalid project data/);
+});
+
 test('the parameters of the last run travel with the project, and are checked on the way in', () => {
     const { run } = harness();
     const saved = JSON.parse(run(`(() => {
