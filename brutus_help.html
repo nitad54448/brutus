@@ -374,8 +374,11 @@
 
             <h4><code>js/core/version.js</code> &mdash; the version</h4>
             <p>
-                The version is written in one file, <code>js/core/version.js</code> (<code>const APP_VERSION = '20261028';</code>), and
-                nowhere else. Update <code>APP_VERSION</code> after changing any JavaScript or rebuilding the database.
+                The version is written in <code>js/core/version.js</code> (<code>const APP_VERSION = '20261028';</code>). Update
+                <code>APP_VERSION</code> after changing any JavaScript or stylesheet, or rebuilding the database. The four stylesheet
+                links in <code>index.html</code> load before any script can stamp them, so they carry the same
+                <code>?v=&lt;version&gt;</code> written by hand: change them with it (<code>tests/check_ui_regressions.mjs</code> fails
+                while they differ).
             </p>
 
             <h4>Verification scripts</h4>
@@ -421,7 +424,8 @@
                 disagree between the table and the report.
                 <p style="margin-top:0.75rem">
                 <code>index.html</code> loads <code>js/core/version.js</code> first, which defines <code>APP_VERSION</code>
-                and <code>APP_VERSION_QS</code> (<code>?v=&lt;version&gt;</code>), and the loader appends it to every script it runs.
+                and <code>APP_VERSION_QS</code> (<code>?v=&lt;version&gt;</code>), and the loader appends it to every script it runs;
+                the stylesheet links carry the same query, written by hand.
                 The version file itself is never taken from the cache (it is fetched with a <code>?t=</code> query unique to each
                 load, so a stale copy cannot stamp the new build with the old number), and the other scripts start only once it
                 has loaded; if it fails, the start-up error banner says so.
@@ -448,10 +452,10 @@
             <ol>
                 <li>
                     <strong>Load the data file.</strong>
-                    Choose <code>File &rarr; Load pattern&hellip;</code> (there is no drag-and-drop). Supported formats include <code>.xy</code>, <code>.xrdml</code>, <code>.brml</code> and <code>.xml</code> (Bruker DIFFRAC RawData; for a <code>.brml</code> with several scans the first is loaded), <code>.ras</code>, <code>.xra</code>, <code>.uxd</code>, <code>.udf</code>, GSAS <code>.esd</code> and FXYE (<code>.fxye</code>, <code>.fxy</code>), FullProf free-format <code>.dat</code>, Powder CIF <code>.cif</code>, and plain text two-column data in UTF-8 or UTF-16 (scientific notation such as <code>1.000e+01</code>, the <code>numpy.savetxt</code> default, is read as data, not as a header).
-                    A header wavelength may be written with a decimal point or comma, and is read in Å unless it says nm (or nanometres); a value with no unit that is no tube line in Å but would be one in nm is used as written, and a message says so.
-                    Points with a non-numeric value, points outside 0&ndash;180° 2&theta; and trailing zero-intensity points are skipped, and the messages after the load say how many.
-                    A file that cannot be read or parsed replaces nothing: the current pattern, peaks and solutions stay as they were. The same goes for a file with fewer than 3 valid points, and for a file still being read when an indexing run starts (load it again when the run ends).
+                    Choose <code>File &rarr; Load pattern&hellip;</code> (there is no drag-and-drop). Supported formats include <code>.xy</code>, <code>.xrdml</code>, <code>.brml</code> and <code>.xml</code> (Bruker DIFFRAC RawData; for a <code>.brml</code> with several scans the first is loaded), <code>.ras</code>, <code>.xra</code>, <code>.uxd</code>, <code>.udf</code>, GSAS <code>.esd</code> and FXYE (<code>.fxye</code>, <code>.fxy</code>), FullProf free-format <code>.dat</code>, Powder CIF <code>.cif</code>, and plain text two-column data in UTF-8 or UTF-16, <code>.xye</code> included (scientific notation such as <code>1.000e+01</code>, the <code>numpy.savetxt</code> default, is read as data, not as a header; quoted CSV fields such as <code>"10.02","1234"</code> are read too).
+                    A header wavelength may be written with a decimal point or comma, and is read in Å unless it says nm (or nanometres, also as a unit in brackets: <code>Wavelength [nm]: 0.15406</code>); a value with no unit that is no tube line in Å but would be one in nm is used as written, and a message says so. The value has to be set off from the word, by a space, <code>:</code>, <code>=</code>, <code>,</code> or <code>;</code>, and a comma is a decimal mark only between digits: <code>Wavelength,2.2897</code> reads 2.2897 Å, and a line such as <code>Lambda1,2 = 1.54056, 1.54439</code> gives no wavelength (the current one is kept).
+                    Points with a non-numeric value, points outside 0&ndash;180° 2&theta; and trailing zero-intensity points are skipped, and the messages after the load say how many. In files whose angles follow from a start and a step (GSAS STD and ESD, Philips UDF), an unreadable value (a Fortran overflow <code>******</code>, <code>NaN</code>) is skipped in its place, so the points after it keep their angles. Bruker <code>.uxd</code> ranges that share an end angle (5&ndash;30°, then 30&ndash;90°) are joined, the shared point taken once.
+                    A file that cannot be read or parsed replaces nothing: the current pattern, peaks and solutions stay as they were. The same goes for a file with fewer than 3 valid points, for a file still being read when an indexing run starts (load it again when the run ends), and for one whose reading ends while the <em>Re-detect the peaks?</em> question is open (answer it, then load the file again).
                 </li>
                 <li>
                     <strong>Detect peaks.</strong>
@@ -897,7 +901,7 @@
                 </li>
                 <li>
                     <strong>History.</strong>
-                    One entry per completed run, with the date, the file and the number of solutions. <em>Restore run</em>, at the right of the entry, reloads that run&rsquo;s pattern, peaks, parameters and solutions so that its solutions can be compared. It is unavailable during a run, and the history is saved in the project. When the history reaches 100&nbsp;MB the program offers, once, to remove the oldest runs; it asks before saving a project larger than 10&nbsp;MB.
+                    One entry per completed run, with the date, the file and the number of solutions. <em>Restore run</em>, at the right of the entry, reloads that run&rsquo;s pattern, peaks, parameters and solutions so that its solutions can be compared. It is unavailable during a run, and the history is saved in the project. It outlives pattern loads and Unload, so it can be the only copy of earlier runs: opening a project, which replaces it and the Log, asks first when it holds any run, and so does closing or reloading the tab. When the history reaches 100&nbsp;MB the program offers to remove the oldest runs; kept, the offer comes back once the history has doubled, and pruned, at 100&nbsp;MB again. It asks before saving a project larger than 10&nbsp;MB, and a project larger than 500&nbsp;MB, which could not be opened again, is saved only once the oldest runs are removed.
                 </li>
                 <li id="status-bar">
                     <strong>Status bar.</strong>
@@ -1065,7 +1069,10 @@
                 GSAS FXYE records), so no format moves a point. A GSAS export of an uneven scan is FXYE, and is saved as
                 <code>.fxye</code> rather than <code>.esd</code>, so that a reader going by the extension does not take it for
                 (Y,&nbsp;&sigma;) pairs. XY, CSV and DAT write 2&theta; to six decimals and intensities to ten significant
-                figures, the precision held since loading, so normalised or small-unit data keep their digits.
+                figures, the precision held since loading, so normalised or small-unit data keep their digits; the
+                fixed 8-character fields of GSAS ESD write values below 0.001 in exponent form (<code>1.23E-4</code>), and
+                the GSAS title line carries the wavelength in use (<code>wavelength 1.540560</code>), which the GSAS reader
+                takes back when the file is loaded again.
             </p>
             <table style="margin-top:0.75rem; border-collapse:collapse; font-size:0.92em;">
                 <tr style="border-bottom:1px solid #bbb;">
@@ -1084,7 +1091,7 @@
                 <tr><td>Powder CIF (pdCIF)</td><td><code>.cif</code></td><td>yes</td><td>per-point 2θ</td></tr>
             </table>
             <p style="margin-top:0.6rem;">
-                <strong>Exporting to pdCIF:</strong> While <code>Export pattern</code> exports the current view of the pattern, you can also export a complete <strong>Powder CIF (pdCIF)</strong> directly from a solved cell. Open the solution and choose <strong>Solution &rarr; Export pdCIF</strong>. This saves the unstripped raw data within your indexed 2θ range, the refined unit cell (each parameter and the volume with its standard uncertainty), the applied zero offset (mapped safely to <code>_pd_calib_2theta_offset</code>), the wavelength (including Kα<sub>1</sub>/Kα<sub>2</sub> doublet ratios), and the space group in a standard format ready for deposition or Rietveld refinement. The space group written is the one drawn on the plot (the one most recently chosen for the solution, with an H&ndash;M symbol), and any others the solution holds are listed in a comment; a converted subgroup that could not be named, or a bare extinction class, is not a single space group and is left as <code>?</code> with the details in the comments. When the group comes from a Test Space Group result that was not decisive &mdash; a margin below the threshold, or none at all (a falsified class, or one no other class was refined as far as) &mdash; a comment says <code>NOT DECISIVE</code> and why, and so does the message after the export.
+                <strong>Exporting to pdCIF:</strong> While <code>Export pattern</code> exports the current view of the pattern, you can also export a complete <strong>Powder CIF (pdCIF)</strong> directly from a solved cell. Open the solution and choose <strong>Solution &rarr; Export pdCIF</strong>. This saves the unstripped raw data within your indexed 2θ range, the refined unit cell (each parameter and the volume with its standard uncertainty), the applied zero offset (mapped safely to <code>_pd_calib_2theta_offset</code>), the wavelength (including Kα<sub>1</sub>/Kα<sub>2</sub> doublet ratios), and the space group in a standard format ready for deposition or Rietveld refinement. The space group written is the one drawn on the plot (the one most recently chosen for the solution, with an H&ndash;M symbol), and any others the solution holds are listed in a comment; a converted subgroup that could not be named, or a bare extinction class, is not a single space group and is left as <code>?</code> with the details in the comments. When the group comes from a Test Space Group result that was not decisive &mdash; a margin below the threshold, or none at all (a falsified class, or one no other class was refined as far as) &mdash; a comment says <code>NOT DECISIVE</code> and why, and so does the message after the export. When the group written was chosen afterwards in Explore and is not the one the cell was added under, the comments give the class Test Space Group picked and say that its verdict is about that class, not about the chosen group; the message after the export then says nothing about it. The file is plain ASCII (a merged class label's &equiv; is written <code>=</code>), and 2&theta; is written to six decimals, as the other exports.
             </p>
             <p style="margin-top:0.6rem;">
                 For the formats that record a wavelength, the value written is the one in the
@@ -1704,11 +1711,15 @@
                 <li><strong>Round 1:</strong> Peak assignment is done assuming $\Delta_{zero}=0$. The full weighted LS system
                     (cell + zero) is solved to obtain a first estimate $\Delta_{zero}^{(1)}$. When that assignment
                     fails, or pairs fewer peaks than the list minus the impurity allowance, trial offsets are scanned as
-                    well (steps of the 2&theta; error, both signs, up to a fixed limit) and the one that pairs the most
+                    well (steps of the 2&theta; error, both signs, up to 0.2°) and the one that pairs the most
                     peaks is kept: on a dense pattern a correct cell with a real offset still finds a few chance
-                    matches at zero, and those alone would give a wrong first estimate.</li>
+                    matches at zero, and those alone would give a wrong first estimate. The scan stops at 0.2°, so
+                    an offset larger than about 0.2° plus the 2&theta; error is not found: the cell then pairs too few
+                    peaks and is rejected. Correct such an offset in the data before indexing.</li>
                 <li><strong>Round 2:</strong> Peak assignment is repeated, this time correcting the observed $Q$ values by
-                    $\Delta_{zero}^{(1)}$ when its magnitude exceeds $10^{-4}$ degrees. The LS system
+                    $\Delta_{zero}^{(1)}$ when its magnitude exceeds $10^{-4}$ degrees, and pairing them with the
+                    lines of the cell fitted in round 1 (the cell that zero was fitted with; the starting cell's error
+                    would otherwise still be in the matching). The LS system
                     is solved again on that pairing. If this second fit fails, or pairs fewer peaks than the first, the first fit is retained.</li>
             </ol>
             <p>
@@ -3457,7 +3468,7 @@
 
             <h3 id="projects">Projects</h3>
             <p>
-                <strong>File &rarr; Save project&hellip;</strong> downloads a <code>.brutus</code> file: JSON with <code>format: "brutus-project"</code> and <code>version: 2</code> (files of the earlier version 1 are refused), holding the state (file name, the original and the working pattern, the peak list and whether it was edited by hand, every solution with its space groups, the one drawn on the plot and its conversion record, the selected solution, the background, the input fields and the systems checked, the plot axes and view, and the statistics of the last run), the run history and the log. The pattern arrays are written once, in <code>arrays</code>, and the state and every run of the history refer to them (<code>{"$array": n}</code>), so a file indexed many times is not stored many times. <strong>Open project&hellip;</strong> validates all of it before replacing anything (a bad file leaves the session as it was), then restores the pattern, peaks, solutions and plot without re-running peak detection or indexing. Both are refused while a search runs. Nothing is uploaded; the file is local.
+                <strong>File &rarr; Save project&hellip;</strong> downloads a <code>.brutus</code> file: JSON with <code>format: "brutus-project"</code> and <code>version: 2</code> (files of the earlier version 1 are refused), holding the state (file name, the original and the working pattern, the peak list and whether it was edited by hand, every solution with its space groups, the one drawn on the plot and its conversion record, the selected solution, the background, the input fields and the systems checked, the plot axes and view, and the statistics of the last run), the run history and the log. The pattern arrays are written once, in <code>arrays</code>, and the state and every run of the history refer to them (<code>{"$array": n}</code>), so a file indexed many times is not stored many times. <strong>Open project&hellip;</strong> validates all of it before replacing anything (a bad file leaves the session as it was), then restores the pattern, peaks, solutions and plot without re-running peak detection or indexing. It also replaces the run history and the log, and asks first when the current history holds any run, or when solutions or a hand-edited peak list would be lost. Both are refused while a search runs. A project larger than 500&nbsp;MB cannot be opened (the browser cannot hold it as one string), so Save project offers to remove the oldest runs rather than write one. Nothing is uploaded; the file is local.
             </p>
 
             <h3 id="sg-in-the-report">What the PDF report says about space groups</h3>
@@ -3806,7 +3817,7 @@
                 the target. Peaks are those of the 2&theta; window minus the Kα<sub>2</sub>-suspect ones, as in indexing,
                 so the result's M(20) is directly comparable with its parent's; the space-group analysis of the result
                 still sees the suspects, as soft evidence. With <code>Refine Zero Error</code> on, the zero error
-                walks in steps of about 0.01° within &plusmn;0.2° of the <em>parent's</em> refined zero (so a parent with a larger zero error is not pinned at a bound). With it off, the parent's zero is held fixed &mdash; it is part of the cell, not dropped. A result is added, directly above its parent, only if it beats
+                walks in steps of about 0.01° within &plusmn;0.2° of the <em>parent's</em> refined zero (so a parent with a larger zero error is not pinned at a bound), and never beyond &plusmn;1°, the bound every refinement applies (a parent already beyond it can only move toward it). The final least-squares polish fits the zero as a column of its own by the same rule as indexing (while that leaves at least one degree of freedom). With it off, the parent's zero is held fixed &mdash; it is part of the cell, not dropped. A result is added, directly above its parent, only if it beats
                 the parent's M(20). The walk is deterministic (fixed seeds), so running it again on the same cell and peaks finds the
                 same result: when an identical cell is already listed, that solution is selected instead of being added a second time.
             </p>

@@ -25,8 +25,14 @@ function harness() {
             if (!documentEvents.has(type)) documentEvents.set(type, []);
             documentEvents.get(type).push(fn);
         },
+        removeEventListener(type, fn) {
+            documentEvents.set(type, (documentEvents.get(type) || []).filter(f => f !== fn));
+        },
+        contains: () => true,
+        // Over a copy, as the DOM does: a listener added while an event is
+        // dispatched does not receive that event.
         emit(type, event) {
-            for (const fn of documentEvents.get(type) || []) fn(event);
+            for (const fn of [...(documentEvents.get(type) || [])]) fn(event);
         }
     };
     class Element {
@@ -54,9 +60,13 @@ function harness() {
             if (!this.events.has(type)) this.events.set(type, []);
             this.events.get(type).push(fn);
         }
+        removeEventListener(type, fn) {
+            this.events.set(type, (this.events.get(type) || []).filter(f => f !== fn));
+        }
+        click() {}
         async emit(type, event = {}) {
             event.target ||= this;
-            for (const fn of this.events.get(type) || []) await fn(event);
+            for (const fn of [...(this.events.get(type) || [])]) await fn(event);
         }
         focus() {
             document.activeElement = this;
@@ -405,6 +415,8 @@ test('a Start that never searched is not recorded in History; a real run is, wit
     await settle();
     assert.equal(h.value('workspaceHistory.length'), 0);
     assert.ok(!h.value('workspaceLog').some(entry => /Indexing finished/.test(entry.message)));
+    // Its "Indexing started" line is closed all the same.
+    assert.equal(h.value('workspaceLog').at(-1).message, 'Indexing ended before searching: no run recorded.');
     h.evaluate('indexingSearchStarted = true; recordWorkspaceRun(true); recordWorkspaceRun(false);');
     await settle();
     assert.equal(h.value('workspaceHistory.length'), 1);
@@ -424,8 +436,10 @@ test('Open project refuses an oversized file and says why it waits during a run'
     const h = workspaceHarness();
     const input = h.document.getElementById('project-input');
     const open = (size) => input.emit('change', { target: { value: 'x', files: [{ name: 'p.brutus', size, text: async () => '{}' }] } });
+    const token = h.value('fileLoadToken');
     await open(600 * 1024 * 1024);
     assert.match(h.statuses.at(-1), /Could not open project: .*500 MB/);
+    assert.equal(h.value('fileLoadToken'), token, 'a file refused at once does not cancel a pattern read in progress');
     h.evaluate('isIndexing = true');
     await open(10);
     assert.match(h.statuses.at(-1), /Wait for indexing to finish/);
@@ -509,4 +523,190 @@ test('uncertainties keep their leading digit and combinations of more than n end
     assert.equal(h.evaluate('formatWithError(5.4321, 1e-12)'), '5.43210000', 'no "(0)" claiming an exact value');
     assert.equal(h.evaluate('[...createCombinationGenerator(3, 5)].length'), 0);
     assert.equal(h.evaluate('[...createCombinationGenerator(4, 2)].length'), 6);
+});
+
+const settleUi = () => new Promise(resolve => setTimeout(resolve, 0));
+const noticeKey = (h, key, repeat = false) => {
+    const event = { key, repeat, prevented: false, preventDefault() { this.prevented = true; } };
+    h.document.emit('keydown', event);
+    return event;
+};
+
+test('notices wait their turn, and a held key does not answer one', async () => {
+    const h = harness();
+    h.load('js/core/state.js');
+    h.load('js/data/session.js');
+    const node = id => h.document.getElementById(id);
+    const answers = [];
+    const first = h.evaluate(`showNotice('First', 'one')`).then(ok => answers.push(['first', ok]));
+    const second = h.evaluate(`showNotice('Second', 'two', { confirmLabel: 'Yes', cancelLabel: 'No' })`).then(ok => answers.push(['second', ok]));
+    // Both used to listen to the same buttons: the second was shown at once and one click answered both.
+    assert.equal(node('notice-title').textContent, 'First');
+    await node('notice-confirm').emit('click');
+    await first;
+    assert.deepEqual(answers, [['first', true]]);
+    assert.equal(node('notice-title').textContent, 'Second');
+    assert.equal(node('notice-confirm').textContent, 'Yes');
+    assert.equal(node('notice-overlay').classList.contains('open'), true);
+    // An auto-repeated Escape (held to stop a run) does not answer the question that opened under it.
+    assert.equal(noticeKey(h, 'Escape', true).prevented, true);
+    assert.equal(noticeKey(h, 'Enter', true).prevented, true);
+    await settleUi();
+    assert.equal(answers.length, 1);
+    noticeKey(h, 'Escape');
+    await second;
+    assert.deepEqual(answers, [['first', true], ['second', false]]);
+    assert.equal(node('notice-overlay').classList.contains('open'), false);
+    // A second answer to an answered notice opens nothing.
+    await node('notice-confirm').emit('click');
+    assert.equal(h.value('noticeOpen'), false);
+});
+
+test('Open project asks before replacing the run History; the question lists every loss, and a failure is reported', async () => {
+    const h = workspaceHarness();
+    const node = id => h.document.getElementById(id);
+    let picked = 0;
+    node('project-input').click = () => { picked++; };
+    h.evaluate(`workspaceHistory.push({ started: '2026-12-18T10:00:00.000Z', state: {} });`);
+    await node('open-project').emit('click');
+    assert.equal(picked, 0, 'the file picker waits for the answer');
+    assert.match(node('notice-text').textContent, /^Opening a project replaces 1 recorded run in History, with the Log\./);
+    await node('notice-confirm').emit('click');
+    await settleUi();
+    assert.equal(picked, 1);
+    // A pattern load keeps the History: with nothing else to lose it goes ahead at once.
+    let loaded = 0;
+    h.context.proceedLoad = () => { loaded++; };
+    h.evaluate(`guardSessionLoss('Loading a pattern', proceedLoad)`);
+    assert.equal(loaded, 1);
+    // Three losses read "a, b and c"; an error after the answer is reported, not left unhandled.
+    h.evaluate(`solutions = [{}, {}]; peaksManuallyEdited = true;
+        guardSessionLoss('Opening a project', () => { throw new Error('boom'); }, { history: true });`);
+    assert.match(node('notice-text').textContent,
+        /^Opening a project replaces 2 solutions, the hand-edited peak list and 1 recorded run in History, with the Log\./);
+    await node('notice-confirm').emit('click');
+    await settleUi();
+    assert.match(h.statuses.at(-1), /Opening a project failed: boom/);
+});
+
+test('the large-history offer returns once the kept history has doubled, and a project is checked on opening', async () => {
+    const h = workspaceHarness();
+    const node = id => h.document.getElementById(id);
+    const limit = h.value('BRUTUS_LIMITS.workspace.historyWarnBytes');
+    const asked = () => node('notice-overlay').classList.contains('open');
+    const answer = async ok => { await node(ok ? 'notice-confirm' : 'notice-cancel').emit('click'); await settleUi(); };
+    h.evaluate(`workspaceHistorySize = ${limit + 1}; checkHistorySize();`);
+    assert.ok(asked());
+    h.evaluate('checkHistorySize()');
+    assert.equal(h.value('noticeQueue.length'), 0, 'one offer at a time');
+    await answer(false);                                     // Keep all
+    h.evaluate('checkHistorySize()');
+    assert.ok(!asked(), 'not again at the same size');
+    h.evaluate(`workspaceHistorySize = ${2 * (limit + 1) + 1}; checkHistorySize();`);
+    assert.ok(asked(), 'again once the history has doubled (it used to be once per page)');
+    await answer(true);                                      // Remove oldest
+    assert.equal(h.value('historyWarnAt'), limit);
+    assert.ok(h.value('workspaceLog').some(entry => /^History pruned to/.test(entry.message)));
+    // Opening a project whose history is already past the size offers pruning at once.
+    h.evaluate(`unpackWorkspaceProject = () => {}; validateWorkspace = () => {}; restoreWorkspace = () => {};
+        workspaceHistoryBytes = () => ${limit + 5};`);
+    const project = JSON.stringify({ state: {}, history: [{ started: '2026-12-18T10:00:00.000Z', state: { filename: 'a.xy', solutions: [] } }], log: [] });
+    await node('project-input').emit('change', { target: { value: 'x', files: [{ name: 'p.brutus', size: project.length, text: async () => project }] } });
+    await settleUi();
+    assert.ok(asked());
+    assert.match(node('notice-title').textContent, /Large history/);
+    await answer(false);
+});
+
+test('Save project will not write a file too large to open again: it offers to prune the history, and refuses if that is not enough', async () => {
+    const h = workspaceHarness();
+    const node = id => h.document.getElementById(id);
+    const MB = 1024 * 1024;
+    let sizes = [];
+    h.context.Blob = class { constructor() { this.size = sizes.shift(); } };
+    h.context.URL = { createObjectURL: () => 'blob:x', revokeObjectURL() {} };
+    h.context.setTimeout = () => {};
+    h.evaluate(`captureWorkspace = () => ({}); packWorkspaceProject = () => '';`);
+    const saved = () => h.value('workspaceLog').filter(entry => entry.message === 'Project saved.').length;
+    const save = async (...answers) => {
+        const click = node('save-project').emit('click');
+        for (const ok of answers) { await settleUi(); await node(ok ? 'notice-confirm' : 'notice-cancel').emit('click'); }
+        await click;
+    };
+    sizes = [600 * MB];
+    const first = node('save-project').emit('click');
+    await settleUi();
+    assert.equal(node('notice-title').textContent, 'Project too large to open again');
+    await node('notice-cancel').emit('click');
+    await first;
+    assert.equal(saved(), 0);
+    // Pruned, and still too large: refused, with the reason.
+    sizes = [600 * MB, 550 * MB];
+    await save(true);
+    assert.match(h.statuses.at(-1), /even without the older runs it would be 550\.0 MB/);
+    assert.equal(saved(), 0);
+    // Pruned to a size that opens: saved, after the ordinary large-project question.
+    sizes = [600 * MB, 20 * MB];
+    await save(true, true);
+    assert.equal(saved(), 1);
+});
+
+test('a project or run with solutions lights the Solutions lamp', () => {
+    const h = workspaceHarness();
+    Object.assign(h.context, { AXIS_X: { tth: {} }, AXIS_Y: { sqrt: {} }, logSliderToValue: () => 2,
+        manualSGSelect: { value: '' }, rebuildManualSG() {}, applySolutionSelection() {}, webGPUSupportsCompute: true,
+        isGpuOnlySystem: () => false });
+    h.document.getElementById('workspace-views').querySelectorAll = () => [];
+    h.document.getElementById('btn-about').setAttribute = () => {};
+    const apply = solutions => h.evaluate(`applyWorkspace({ filename: '', full: { tth: [], intensity: [] }, working: { tth: [], intensity: [] },
+        peaks: [], solutions: ${JSON.stringify(solutions)}, selected: 0, background: [], systems: [] })`);
+    apply([{ system: 'cubic', a: 5, b: 5, c: 5, alpha: 90, beta: 90, gamma: 90, volume: 125, m20: 20 }]);
+    assert.equal(h.ui.solutionsLed.className, 'led-indicator green');
+    apply([]);
+    assert.equal(h.ui.solutionsLed.className, 'led-indicator gray');
+});
+
+test('closing the tab asks while the run History holds runs', () => {
+    const source = read('js/main.js').replace(/\r\n/g, '\n');
+    const handler = source.match(/window\.addEventListener\('beforeunload', (\(e\) => \{[\s\S]*?\n\})\);/);
+    assert.ok(handler, 'the beforeunload handler');
+    const context = vm.createContext({ isIndexing: false, solutions: [], peaksManuallyEdited: false, workspaceHistory: [] });
+    const ask = () => {
+        const event = { prevented: false, preventDefault() { this.prevented = true; } };
+        vm.runInContext(handler[1], context)(event);
+        return event.prevented;
+    };
+    assert.equal(ask(), false);
+    context.workspaceHistory = [{}];
+    assert.equal(ask(), true);
+});
+
+test('the modal overlays sit outside the controls panel, and the stylesheets carry the app version', () => {
+    const html = read('index.html').replace(/\r\n/g, '\n');
+    // The end of #controls-panel: the </div> that closes it.
+    const start = html.indexOf('<div id="controls-panel"');
+    assert.ok(start > 0);
+    let depth = 0, end = -1;
+    for (const tag of html.slice(start).matchAll(/<(\/?)div\b[^>]*>/g)) {
+        depth += tag[1] ? -1 : 1;
+        if (depth === 0) { end = start + tag.index; break; }
+    }
+    assert.ok(end > start);
+    // A position:fixed overlay inside the panel was trapped in its stacking context (and its overflow).
+    for (const id of ['save-menu-overlay', 'notice-overlay', 'unload-overlay', 'sg-overlay']) {
+        const at = html.indexOf(`<div id="${id}"`);
+        assert.ok(at > end, `${id} is not inside #controls-panel`);
+    }
+    const version = read('js/core/version.js').match(/const APP_VERSION = '([^']+)'/)[1];
+    const sheets = [...html.matchAll(/<link\b[^>]*rel="stylesheet"[^>]*>/g)].map(m => m[0].match(/href="([^"]+)"/)[1]);
+    assert.equal(sheets.length, 4);
+    for (const href of sheets) assert.ok(href.endsWith(`?v=${version}`), `${href} carries ?v=${version}`);
+});
+
+test('a session reset cancels a peak re-detection still pending from the old session', () => {
+    const h = fileHarness();
+    let cancelled = 0;
+    h.context.cancelPendingFindPeaks = () => { cancelled++; };
+    h.evaluate('resetSessionState()');
+    assert.equal(cancelled, 1);
 });

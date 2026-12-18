@@ -21,6 +21,8 @@ abortActiveIndexing();
 pickedPeaks = [];
 if (typeof calculatedBackground !== 'undefined') calculatedBackground = [];
 peaksManuallyEdited = false;
+// A re-detection still pending from the old session belongs to it.
+if (typeof cancelPendingFindPeaks === 'function') cancelPendingFindPeaks();
 solutions = [];
 displayedSolutions = [];
 selectedSolution = null;
@@ -217,9 +219,27 @@ document.addEventListener('keydown', (e) => {
 // An in-page notice or question, drawn like the other dialogs (never the browser's own alert / confirm, which
 // ignore the theme). Resolves true on OK, false on Cancel, Escape or a click outside. With confirmLabel
 // only (cancelLabel null) it is a plain notice.
-const showNotice = (title, message, { confirmLabel = 'OK', cancelLabel = 'Cancel' } = {}) => new Promise(resolve => {
+//
+// One question at a time: a second one asked while one is open waits for it.
+// Both used to listen to the same two buttons, so one click answered both.
+//
+// A held key does not answer: an auto-repeated Escape (held to stop a run)
+// or Enter would answer a question that opened under it before it was seen.
+let noticeOpen = false;
+const noticeQueue = [];
+const showNotice = (title, message, options = {}) => new Promise(resolve => {
+    const open = () => openNotice(title, message, options, result => {
+        noticeOpen = false;
+        resolve(result);
+        const next = noticeQueue.shift();
+        if (next) next();
+    });
+    if (noticeOpen) noticeQueue.push(open); else open();
+});
+const openNotice = (title, message, { confirmLabel = 'OK', cancelLabel = 'Cancel' } = {}, resolve) => {
     const overlay = document.getElementById('notice-overlay');
     if (!overlay) { resolve(true); return; }   // markup missing: do not block the user
+    noticeOpen = true;
     const ok = document.getElementById('notice-confirm'), cancel = document.getElementById('notice-cancel');
     document.getElementById('notice-title').textContent = title;
     document.getElementById('notice-text').textContent = message;
@@ -227,7 +247,10 @@ const showNotice = (title, message, { confirmLabel = 'OK', cancelLabel = 'Cancel
     cancel.textContent = cancelLabel || '';
     cancel.hidden = !cancelLabel;
     const returnFocus = document.activeElement;
+    let finished = false;
     const finish = result => {
+        if (finished) return;   // answered once; a second call would open two queued questions
+        finished = true;
         overlay.classList.remove('open');
         if (returnFocus && typeof returnFocus.focus === 'function' && document.contains(returnFocus)) returnFocus.focus();
         ok.removeEventListener('click', onOk); cancel.removeEventListener('click', onCancel);
@@ -236,23 +259,36 @@ const showNotice = (title, message, { confirmLabel = 'OK', cancelLabel = 'Cancel
     };
     const onOk = () => finish(true), onCancel = () => finish(false);
     const onOutside = e => { if (e.target === overlay) finish(false); };
-    const onKey = e => { if (e.key === 'Escape') finish(false); else trapDialogTab(e, [cancel, ok]); };
+    const onKey = e => {
+        if (e.repeat && e.key !== 'Tab') { e.preventDefault(); return; }
+        if (e.key === 'Escape') finish(false); else trapDialogTab(e, [cancel, ok]);
+    };
     ok.addEventListener('click', onOk); cancel.addEventListener('click', onCancel);
     overlay.addEventListener('click', onOutside); document.addEventListener('keydown', onKey);
     overlay.classList.add('open');
     ok.focus();
-});
+};
 
 // Loading a pattern, opening a project and restoring a run all REPLACE the
 // session. Unload has always listed what would be lost; these three did not
 // ask. With nothing to lose `proceed` runs at once (synchronously, so a file
 // picker opened from it still counts as the user's own click).
-const guardSessionLoss = (what, proceed) => {
+//
+// `history`: the action also replaces the run History and the Log (opening a
+// project does; a pattern load and a restore keep them). History outlives
+// pattern loads and Unload, so it is often the only copy of earlier runs, and
+// a project used to replace it without a question.
+const guardSessionLoss = (what, proceed, { history = false } = {}) => {
     const losses = [];
     if (solutions.length) losses.push(`${solutions.length} solution${solutions.length === 1 ? '' : 's'}`);
     if (peaksManuallyEdited) losses.push('the hand-edited peak list');
+    const runs = history && typeof workspaceHistory !== 'undefined' ? workspaceHistory.length : 0;
+    if (runs) losses.push(`${runs} recorded run${runs === 1 ? '' : 's'} in History, with the Log`);
     if (!losses.length) { proceed(); return; }
+    const listed = losses.length > 1 ? `${losses.slice(0, -1).join(', ')} and ${losses[losses.length - 1]}` : losses[0];
     showNotice('Replace the current session?',
-        `${what} replaces ${losses.join(' and ')}. Save the project first if you want to keep them.`,
-        { confirmLabel: 'Replace', cancelLabel: 'Cancel' }).then(ok => { if (ok) proceed(); });
+        `${what} replaces ${listed}. Save the project first if you want to keep them.`,
+        { confirmLabel: 'Replace', cancelLabel: 'Cancel' })
+        .then(ok => { if (ok) proceed(); })
+        .catch(error => { console.error(error); showStatus(`${what} failed: ${error.message}`, 'error'); });
 };

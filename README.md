@@ -82,9 +82,10 @@ something behaves the way it does.
 
 ## Quick start
 
-1. **Load a data file** (`File → Load pattern…`). Two-column text (`.xy`, `.csv`, `.txt`, in UTF-8 or
-   UTF-16; a header line such as `Wavelength 0.79764` is picked up, with a decimal point or comma and in
-   Å or, if it says so, nanometres, and numbers may be written in
+1. **Load a data file** (`File → Load pattern…`). Two-column text (`.xy`, `.xye`, `.csv`, `.txt`, in UTF-8 or
+   UTF-16, quoted CSV fields included; a header line such as `Wavelength 0.79764` is picked up, with a
+   decimal point or comma (a comma only between digits, so `Wavelength,2.2897` is 2.2897 Å) and in
+   Å or, if it says so, nanometres (`nm`, `nanometres`, or `[nm]` before the value), and numbers may be written in
    scientific notation, as `numpy.savetxt` does), `.xrdml`, Bruker `.brml`
    (the first scan) and RawData `.xml` (the XML inside a `.brml`), `.ras`, `.uxd`, `.udf`, GSAS (`.gsa`,
    `.esd`, `.std`, `.xra`, `.fxye`), FullProf `.dat` and pdCIF. When the file records its
@@ -92,9 +93,13 @@ something behaves the way it does.
    preset (Kα₂ stripping becomes available, but stays off), a monochromated Kα1
    line the Kα1 preset. A header wavelength with no unit that is no tube line in Å, but would be one
    in nm, is flagged. Points with a non-numeric value, points outside 0–180° 2θ and trailing
-   zero-intensity points are skipped, and the messages after the load say how many. A file that fails
+   zero-intensity points are skipped, and the messages after the load say how many; in GSAS STD/ESD
+   and Philips UDF files, whose angles follow from a start and a step, an unreadable value (`******`,
+   `NaN`) is skipped in its place, so later points keep their angles. UXD ranges that share an end
+   angle are joined. A file that fails
    to load replaces nothing: the current pattern, peaks and solutions are kept. That includes a file
-   with fewer than 3 valid points, and a file still being read when an indexing run starts.
+   with fewer than 3 valid points, a file still being read when an indexing run starts, and one whose
+   reading ends while the *Re-detect the peaks?* question is open.
 2. **Detect peaks** (Peaks tab). Adjust `Min peak (%)`, `Prominence (%)`, `Bkg radius (Å⁻¹)` and
    `Smoothing (Å⁻¹)` until the marks match what you see.
 3. **Curate the peak list.** This is the step that decides whether indexing
@@ -339,7 +344,7 @@ to different indices, and applying it would be wrong.
 | File | |
 |---|---|
 | `index.html` | the application: the markup and the ordered list of scripts, which the loader runs in order with the version from `js/core/version.js` |
-| `js/core/version.js` | the single source of truth for the application version (`APP_VERSION`); everything else reads it |
+| `js/core/version.js` | the single source of truth for the application version (`APP_VERSION`); every script reads it, and the stylesheet links in `index.html` repeat it by hand (a test checks they agree) |
 | `js/crystallography/limits.js` | shared runtime limits, numerical policy thresholds, input bounds and defaults; loaded before the application and in both workers |
 | `brutus_help.html` | full technical documentation |
 | `js/core/workspace.js`, `js/core/shell.js` | the window around the plot: log, history, projects, theme, title-bar menus, Index / Stop and the run lock, plot strip, metadata, status bar |
@@ -363,17 +368,17 @@ to different indices, and applying it would be wrong.
 | `tests/check_manual_sg.mjs` | checks that all 530 settings calculate, the F extinctions, Pa-3 and the filter restoration |
 | `tests/check_workspace_browser.mjs` | real-page tests including project precision, restored PDF analysis, import security and irregular XRDML round trips; `BRUTUS_CHROME` overrides the browser path, and `BRUTUS_TEST_GPU=1` also compiles and dispatches all six GPU solvers, and checks that a search which fills its candidate buffer exactly is not reported as truncated |
 | `tests/check_load_order.mjs` | checks that the scripts in `index.html` and the worker manifest load in a safe order (nothing runs before what it uses is defined) and that the two lists agree. Needs `npm install --no-save typescript@5`, or `TYPESCRIPT_PATH` pointing at a TypeScript 5 installed elsewhere |
-| `tests/check_ui_regressions.mjs` | checks file-load races, scan sorting, numeric inputs (arrow keys on a blank field), Kα₂ tolerance updates, indexing locks, Save-dialog keyboard behavior, Undo blocked behind an open dialog, Unload clearing the 2θ range, Save project reporting a failure, History skipping a Start that never searched, a repeated search failure reported once, the incremental Log, and the file:// and missing-database messages. Run with `node --test tests/check_ui_regressions.mjs`; no dependencies needed |
+| `tests/check_ui_regressions.mjs` | checks file-load races, scan sorting, numeric inputs (arrow keys on a blank field), Kα₂ tolerance updates, indexing locks, Save-dialog keyboard behavior, Undo blocked behind an open dialog, Unload clearing the 2θ range, Save project reporting a failure, History skipping a Start that never searched (and closing its Log line), a repeated search failure reported once, the incremental Log, the file:// and missing-database messages, notices shown one at a time and not answered by a held key, the replace-the-session question listing the run History when a project is opened, the large-history offer coming back once the history has doubled and checked when a project opens, Save project refusing a file too large to open again, the Solutions lamp after a restore, closing the tab while History holds runs, the modal overlays outside the controls panel, the stylesheet version, and a session reset cancelling a pending peak re-detection. Run with `node --test tests/check_ui_regressions.mjs`; no dependencies needed |
 | `tests/check_parser_regressions.mjs` | malformed input rejection, pdCIF tokenization, explicit-angle exports and consistent space-group identifiers |
 | `tests/check_project_regressions.mjs` | lossless project values, absence Sets and infinite margins, a "no margin" (null) kept on reopening, import validation and rollback, escaped solution markup, history size accounting, oversized and malformed projects, and GPU-only systems never ticked without WebGPU |
-| `tests/check_science_boundaries.mjs` | exact fits, uncertainty at the monoclinic 90° fold, geometric volumes and bounds after refinement, the line count of M(N), a zero offset larger than the tolerance, fits with no degree of freedom, R/P twins of a cubic lattice, the zero held fixed in Refine, a wavelength of 0, line-list completeness against a full-sphere enumeration, uncertainties with near-zero off-diagonal terms, the volume uncertainty, singular normal equations, Niggli reduction of a cell with no volume, the bound on a fitted zero, and the indexed counts of Refine MC and swap cells |
+| `tests/check_science_boundaries.mjs` | exact fits, uncertainty at the monoclinic 90° fold, geometric volumes and bounds after refinement, the line count of M(N), a zero offset larger than the tolerance, fits with no degree of freedom, R/P twins of a cubic lattice, the zero held fixed in Refine, a wavelength of 0, line-list completeness against a full-sphere enumeration, uncertainties with near-zero off-diagonal terms, the volume uncertainty, singular normal equations, Niggli reduction of a cell with no volume, the bound on a fitted zero, the indexed counts of Refine MC and swap cells, refinement round 2 pairing with the round-1 cell's own lines, the 1° zero bound of Refine MC and its zero fitted at the minimum peak count, and monoclinic uncertainties just below β = 150° |
 | `tests/check_convert.mjs` | Convert: every maximal subgroup of R-3c, Pnma and C2/c is named, a change of setting keeps the volume, a supergroup needs a metric that has its symmetry, an R subgroup in hexagonal axes keeps the R lattice, the *Current space group* list offers only settings in Brutus's axes, says when the solution's own group is not among them, and opens an R cell on an R setting. Run with `node --test tests/check_convert.mjs` |
 | `tests/check_absences.mjs` | systematic-absence analysis on ideal patterns of fourteen space groups: centring, no violation for the true setting, the characteristic reflection conditions, independence of the zero correction. Run with `node --test tests/check_absences.mjs` (a few seconds) |
 | `tests/check_device_loss.mjs` | interruption bookkeeping, partial-result analysis, and protection from stale GPU/run callbacks |
 | `tests/check_indexing_regressions.mjs` | the per-system share of the solution list, the in-run cut sparing earlier runs, cells the final sieve cannot rank, the run's own settings in the closing explanation (also after a device loss), the in-run cut counted on the run's own cells, systems skipped at the outset left out of the explanation, worker-pool lifecycle (a worker that fails before it is ready stops respawns) and unreadable worker messages, the GPU pre-filter and NaN-safe shader range tests, Stop then Start while a shader compiles, and the 32-bit trial-index bound. Run with `node --test` |
-| `tests/check_io_regressions.mjs` | reading, loading and export: small intensities kept, bad points skipped rather than ending the scan, too-short files and loads overtaken by a run replacing nothing, UTF-16 files, header wavelengths (comma, nm), GSAS wavelength and FXYE export, pdCIF ranges without an increment, FullProf detection, export precision, CIF quoting and the volume s.u., and a pdCIF that records the Test Space Group verdict whichever way its group was chosen. Run with `node --test` |
+| `tests/check_io_regressions.mjs` | reading, loading and export: small intensities kept, bad points skipped rather than ending the scan, too-short files and loads overtaken by a run replacing nothing, UTF-16 files, header wavelengths (comma, nm), GSAS wavelength and FXYE export, pdCIF ranges without an increment, FullProf detection, export precision, CIF quoting and the volume s.u., a pdCIF that records the Test Space Group verdict whichever way its group was chosen (also a group chosen outside the tested class), header wavelengths set off by a separator or a bracketed unit, quoted CSV, GSAS NaN and overflow fields kept in place and a "Bank" title, UDF bad values kept in place, UXD ranges sharing an end point, a rounded FullProf angle column, an ASCII pdCIF with six-decimal 2θ, small ESD values, the wavelength in a GSAS export's title, and loads refused while a question is open. Run with `node --test` |
 | `tests/check_sg_regressions.mjs` | Test Space Group margins: a falsified class is never decisive, a class with no comparably refined runner-up has no margin, the dialog's wording when there is no margin, and the impurity allowance forgives hard violations, then unindexed peaks, then soft violations. Run with `node --test` |
-| `tests/check_peaks_report.mjs` | peaks, plot, dialogs and report: asking before hand-edited peaks are re-detected (Strip Kα₂, preset, typed λ; an answer after another pattern was opened changes nothing), a hand edit made while a redraw is pending, close peaks on fine-step data (and the lab window with the prominence filter off), table edits (height, invalid and duplicate 2θ, close pairs kept on purpose), Cmd+click and Ctrl+drag, the panel divider (cursor and lost releases), the d axis, Test Space Group with a single observable class, Convert (an error while naming, the filters), Refine MC duplicates, and the PDF report (a failing analysis, local path, M(n) label, volume esd, overlays and a hover, the peak list as it was when asked for, hard violations after the impurity allowance, changed-since-the-run, concurrent requests). Run with `node --test` |
+| `tests/check_peaks_report.mjs` | peaks, plot, dialogs and report: asking before hand-edited peaks are re-detected (Strip Kα₂, preset, typed λ; an answer after another pattern was opened changes nothing), a hand edit made while a redraw is pending, a re-detection or redraw still pending when another pattern comes in, close peaks on fine-step data (and the lab window with the prominence filter off), table edits (height, invalid and duplicate 2θ, close pairs kept on purpose), Cmd+click and Ctrl+drag, the panel divider (cursor and lost releases), the d axis, Test Space Group with a single observable class, Convert (an error while naming, the filters), Refine MC duplicates, and the PDF report (a failing analysis, local path, M(n) label, volume esd, overlays and a hover, the peak list as it was when asked for, hard violations after the impurity allowance, changed-since-the-run, concurrent requests). Run with `node --test` |
 | `tests/regression_test.mjs` | Node regression tests of the crystallography code: known cubic, tetragonal, hexagonal and orthorhombic cells, Niggli reduction, error propagation against Monte Carlo (orthorhombic, monoclinic, hexagonal and triclinic, the volume included), Kα₁ lines indexed with λ(Kα₁), and the final sieve keeping the most symmetric description of a lattice, or both when a less symmetric one fits clearly better (about three minutes) |
 
 Run the scripts in `tests/` from the app folder, the one holding `index.html`
@@ -414,7 +419,10 @@ cannot stamp the new build with the old number), starts the other scripts only o
 shows the start-up error banner if it fails), and appends `APP_VERSION_QS` (`?v=<version>`) to each
 subsequent script; the same number reaches the workers, the shaders and
 `sg_ops.json`, and it is shown at the bottom right of the window and in the PDF
-report. Edit `APP_VERSION` in `js/core/version.js` after any change. The app
+report. The stylesheets load before any script can stamp them, so their four links
+in `index.html` carry the same `?v=<version>` written by hand. Edit `APP_VERSION`
+in `js/core/version.js` after any change, and the `?v=` of those four links with
+it (`tests/check_ui_regressions.mjs` fails while they differ). The app
 must be served over HTTP, as `sg_ops.json` already required.
 
 ---
@@ -518,9 +526,10 @@ current status under the controls, the position under the plot pointer where the
 plot starts (at the left when the panels are swapped), then the open solution and
 the version (right).
 
-The version is written once, in `js/core/version.js` (`APP_VERSION`).
+The version is written in `js/core/version.js` (`APP_VERSION`).
 `index.html` loads it first, never from the cache, and stamps it on every script, worker,
-shader and the space-group file, and the window shows it at the bottom right.
+shader and the space-group file, and the window shows it at the bottom right. The
+four stylesheet links in `index.html` repeat it by hand.
 
 **Plot**, **Log** and **History** select result views. History records indexing
 runs and can restore their pattern, peaks, parameters and solutions (the Restore

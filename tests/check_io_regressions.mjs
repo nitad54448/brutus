@@ -114,7 +114,8 @@ test('exports keep the loaded precision and a GSAS file reads back whatever its 
     assert.equal(uneven.ext, 'fxye');
     assert.match(uneven.text, /FXYE/);
     const single = build('gsas', { tth: [10], intensity: [100] });
-    assert.deepEqual(plain(detect('s.' + single.ext, single.text)), { tth: [10], intensity: [100], wavelength: null });
+    // The title carries the wavelength the data were exported under (the harness: 1.54056).
+    assert.deepEqual(plain(detect('s.' + single.ext, single.text)), { tth: [10], intensity: [100], wavelength: 1.54056 });
     assert.match(build('xrdml', { tth: [10, 11], intensity: [1.234567e-7, 2] }).text, /<intensities unit="counts">1\.234567e-7 2<\/intensities>/);
 });
 
@@ -158,10 +159,15 @@ test('pdCIF: a status line that says "the file records that" is true whichever w
     const chosen = { symbol: 'P 21/c', number: 14, hall: '-P 2ybc', label: 'P 1 21/c 1', setting_id: 'x' };
     const cases = [
         // [description, solution extras, note expected in the file, status expected]
-        ['chosen group, MC not decisive', { spaceGroups: [chosen], simSG: 'x', sgClass: 'P 1 21/c 1', sgMargin: 1.0 }, /# NOT DECISIVE: only 1\.0 nats ahead/, /NOT decisive/],
-        ['chosen group, MC with no margin', { spaceGroups: [chosen], simSG: 'x', sgClass: 'P 1 21/c 1', sgMargin: null }, /# NOT DECISIVE: no other surviving class/, /NOT decisive/],
-        ['chosen group, MC decisive', { spaceGroups: [chosen], simSG: 'x', sgClass: 'P 1 21/c 1', sgMargin: 5 }, /# Margin over the runner-up: 5\.0 nats \(decisive\)/, null],
-        ['chosen group, MC sole survivor', { spaceGroups: [chosen], simSG: 'x', sgClass: 'P 1 21/c 1', sgMargin: Infinity }, null, null],
+        // The chosen group is the one Test Space Group added the cell under (its setting, or its Hall symbol in older projects).
+        ['chosen group, MC not decisive', { spaceGroups: [chosen], simSG: 'x', sgClass: 'P 1 21/c 1', sgSettingId: 'x', sgMargin: 1.0 }, /# NOT DECISIVE: only 1\.0 nats ahead/, /NOT decisive/],
+        ['chosen group, MC with no margin', { spaceGroups: [chosen], simSG: 'x', sgClass: 'P 1 21/c 1', sgHall: '-P 2ybc', sgMargin: null }, /# NOT DECISIVE: no other surviving class/, /NOT decisive/],
+        ['chosen group, MC decisive', { spaceGroups: [chosen], simSG: 'x', sgClass: 'P 1 21/c 1', sgSettingId: 'x', sgMargin: 5 }, /# Margin over the runner-up: 5\.0 nats \(decisive\)/, null],
+        ['chosen group, MC sole survivor', { spaceGroups: [chosen], simSG: 'x', sgClass: 'P 1 21/c 1', sgSettingId: 'x', sgMargin: Infinity }, null, null],
+        // A group chosen in Explore outside the class Test Space Group found: the verdict is about the class, and
+        // the status does not hand "NOT decisive" to the chosen group.
+        ['chosen group outside the tested class', { spaceGroups: [chosen], simSG: 'x', sgClass: 'P 1 1 1', sgMembers: ['P1 (1)'], sgSettingId: 'other', sgMargin: 1.0 },
+            /# The group above was chosen separately; the verdict below is about that class, not about it\.\n# NOT DECISIVE: only 1\.0 nats ahead[^\n]*needed\)\.\n/, null],
         ['chosen group, no MC', { spaceGroups: [chosen], simSG: 'x' }, null, null],
         ['MC class only, falsified', { sgClass: 'P 1 21/c 1', sgMembers: ['P2_1/c (14)'], sgMargin: -Infinity }, /# NOT DECISIVE: ruled out/, /NOT decisive/],
         ['MC class only, no margin', { sgClass: 'P 1 21/c 1', sgMembers: ['P2_1/c (14)'], sgMargin: null }, /# NOT DECISIVE: no other surviving class/, /NOT decisive/],
@@ -247,4 +253,125 @@ test('the loader decodes a UTF-16 file that Blob.text() read as UTF-8', async ()
     const bytes = Buffer.concat([Buffer.from([0xFF, 0xFE]), Buffer.from('10 1\r\n11 2\r\n12 3\r\n', 'utf16le')]);
     await h.select('u16.txt', new TextDecoder('utf-8').decode(bytes), { arrayBuffer: async () => bytes });
     assert.deepEqual(plain(h.context.fullExperimentalData.tth), [10, 11, 12]);
+});
+
+test('header wavelengths: the value is set off from the keyword, and a comma is decimal only between digits', () => {
+    const parse = harness().call('parseDataFile');
+    const single = header => { const r = plain(parse(header + '\n10 1\n11 2\n12 3\n', 'a.csv')); return r.radiation ? r.radiation.single : null; };
+    // A separator comma was read as a decimal one: 0.2 A and 1.2 A, both plausible.
+    assert.equal(single('Wavelength,2.2897'), 2.2897);
+    assert.equal(single('Wavelength (A),2.2897'), 2.2897);
+    assert.equal(single('Lambda1,2 = 1.54056, 1.54439'), null);
+    assert.equal(single('# wavelength = 1,5406'), 1.5406);
+    // The unit in either kind of bracket; an Angstrom sign decoded from Latin-1.
+    assert.equal(single('Wavelength [nm]: 0.15406'), 1.5406);
+    assert.equal(single('Wavelength (\ufffd) 1.5406'), 1.5406);
+    assert.equal(single('Wavelength (\u212b) 1.5406'), 1.5406);
+    assert.equal(single('Wavelength (keV) 8.04'), null);
+    assert.equal(single('wavelength1.5406'), null);
+});
+
+test('quoted CSV is read, and a quoted decimal comma is one number', () => {
+    const parse = harness().call('parseDataFile');
+    const quoted = plain(parse('"2Theta","Counts"\n"10.0","100"\n"10.02","200"\n"10.04","300"\n', 'a.csv'));
+    assert.deepEqual(quoted.tth, [10, 10.02, 10.04]);
+    assert.deepEqual(quoted.intensity, [100, 200, 300]);
+    const comma = plain(parse('"10,5";"1234,5"\n"10,52";"1240,5"\n"10,54";"1250"\n', 'a.csv'));
+    assert.deepEqual(comma.tth, [10.5, 10.52, 10.54]);
+    assert.deepEqual(comma.intensity, [1234.5, 1240.5, 1250]);
+});
+
+test('GSAS: an unreadable field keeps its channel, NaN lines are data, and a "Bank" title is not the BANK line', () => {
+    const parse = harness().call('parseGsasFile');
+    // STD: NCTR (2 characters) and Y (6) per 8-character field; a Fortran overflow in the third.
+    const std = plain(parse('t\nBANK 1 5 1 CONST 1000 2 0 0 STD\n' + [' 1   100', ' 1   200', ' 1******', ' 1   400', ' 1   500'].join('') + '\n'));
+    assert.deepEqual(std.tth, [10, 10.02, 10.04, 10.06, 10.08]);
+    assert.deepEqual(std.intensity, [100, 200, null, 400, 500]);   // NaN, as JSON writes it
+    // ESD: (Y, sigma) pairs of 16 characters; a line of NaN pairs is not a text line.
+    const esd = plain(parse('t\nBANK 1 6 2 CONST 1000 2 0 0 ESD\n' +
+        ['     100      10', '     NaN     NaN', '     300      17'].join('') + '\n' +
+        ['     NaN     NaN', '     500      22', '     inf     inf'].join('') + '\n'));
+    assert.deepEqual(esd.tth, [10, 10.02, 10.04, 10.06, 10.08, 10.1]);
+    assert.deepEqual(esd.intensity, [100, null, 300, null, 500, null]);
+    const titled = plain(parse('Bank 3 of SRM 660b, wavelength 1.5406\nBANK 1 3 3 CONST 1000 2 0 0 FXYE\n1000 100 10\n1002 200 14\n1004 300 17\n'));
+    assert.deepEqual(titled.tth, [10, 10.02, 10.04]);
+    assert.equal(titled.wavelength, 1.5406);
+    assert.equal(titled.notes, undefined);
+});
+
+test('UDF: a bad value keeps its step, so the points after it keep their angles', () => {
+    const parse = harness().call('parsePhilipsUdfFile');
+    const r = plain(parse('DataAngleRange,10.0,12.0,/\nScanStepSize,0.5,/\nRawScan\n1,x,3,\n4,5/\n'));
+    assert.deepEqual(r.tth, [10, 10.5, 11, 11.5, 12]);
+    assert.deepEqual(r.intensity, [1, null, 3, 4, 5]);
+});
+
+test('UXD: a range that starts where the previous one ended is joined, the shared angle kept once', () => {
+    const parse = harness().call('parseUxdFile');
+    const joined = plain(parse('_START=10\n_STEPSIZE=0.5\n_COUNTS\n1 2 3\n_START=11\n_STEPSIZE=0.5\n_COUNTS\n30 4 5\n_START=12\n_STEPSIZE=0.5\n_COUNTS\n50 6\n'));
+    assert.deepEqual(joined.tth, [10, 10.5, 11, 11.5, 12, 12.5]);
+    assert.deepEqual(joined.intensity, [1, 2, 3, 4, 5, 6]);
+    assert.equal(joined.notes, undefined);
+    // A real overlap is still refused, with the ranges after it.
+    const overlap = plain(parse('_START=10\n_STEPSIZE=0.5\n_COUNTS\n1 2 3\n_START=10.5\n_STEPSIZE=0.5\n_COUNTS\n9 9 9\n'));
+    assert.deepEqual(overlap.tth, [10, 10.5, 11]);
+    assert.match(overlap.notes.join(' '), /range 2 of 2 overlaps/);
+});
+
+test('FullProf: a table whose angle column was rounded for print is not read as packed counts', () => {
+    const detect = harness().call('detectAndParseFile');
+    const angles = [10.00, 10.03, 10.05, 10.08, 10.10, 10.13, 10.15, 10.18];
+    const rows = angles.map((t, i) => `${t.toFixed(2)} ${123 + i} ${120 + i} 50`).join('\n');
+    const r = plain(detect('a.dat', `10.0 0.025 10.175\n${rows}\n`));
+    assert.deepEqual(r.tth.slice(-angles.length), angles);
+    assert.deepEqual(r.intensity.slice(-angles.length), angles.map((_, i) => 123 + i));
+});
+
+test('pdCIF stays ASCII and writes 2-theta to six decimals', async () => {
+    const h = harness();
+    h.load('js/data/export.js');
+    h.load('js/report/pdcif-export.js');
+    h.context.fullExperimentalData = { tth: [10.0131303, 10.0262606], intensity: [5, 6] };
+    h.call('generatePdCIF')({ a: 5, b: 6, c: 7, beta: 100, volume: 200, system: 'monoclinic',
+        sgClass: 'P 1 21/c 1 \u2261 P 1 21/n 1', sgMembers: ['P2\u2081/c (14)', 'P2\u2081/n (14)'], sgMargin: Infinity });
+    const text = await h.downloaded().text();
+    assert.ok(/^[\x09\x0a\x0d\x20-\x7e]*$/.test(text), text.match(/[^\x09\x0a\x0d\x20-\x7e]/g));
+    assert.match(text, /P 1 21\/c 1 = P 1 21\/n 1/);
+    assert.match(text, /^10\.013130 5$/m);
+    assert.match(text, /^10\.026261 6$/m);
+});
+
+test('GSAS export: small values keep their figures, centidegrees carry no binary noise', () => {
+    const h = harness();
+    h.load('js/data/export.js');
+    const build = h.call('buildExportContent'), detect = h.call('detectAndParseFile');
+    const esd = build('gsas', { tth: [10.04, 10.06, 10.08, 10.1], intensity: [2e-7, 1.234e-4, 0, 5] });
+    assert.equal(esd.ext, 'esd');
+    assert.match(esd.text, /^Exported by Brutus, wavelength 1\.540560 *\nBANK 1 4 1 CONST 1004 2 0 0 ESD\n 2\.00E-7 4\.47E-4 1\.23E-4 /);
+    const back = plain(detect('x.esd', esd.text));
+    assert.deepEqual(back.intensity, [2e-7, 1.23e-4, 0, 5]);
+    // start + i * step, to the six decimals the loader keeps.
+    assert.deepEqual(back.tth.map(t => Number(t.toFixed(6))), [10.04, 10.06, 10.08, 10.1]);
+    assert.equal(back.wavelength, 1.54056);
+    const fxye = build('gsas', { tth: [10.04, 10.06, 10.09, 10.11], intensity: [1, 2, 3, 4] });
+    // The bank step of uneven data is their mean step, to twelve figures.
+    assert.match(fxye.text, /CONST 1004 2\.33333333333 0 0 FXYE\n1004 1 1\n1006 2 1\.4142/);
+    assert.deepEqual(plain(detect('x.fxye', fxye.text)).tth, [10.04, 10.06, 10.09, 10.11]);
+});
+
+test('a load that fails after parsing marks the button, and none starts while a question is open', async () => {
+    const h = loader();
+    for (const [name, content] of [['zero.xy', '10 0\n11 0\n12 0\n'], ['bad.udf', 'DataAngleRange,10.0,12.0,/\nScanStepSize,0.5,/\nRawScan\nx,y,z,w,v\n']]) {
+        h.context.ui.fileInputLabel.classList.remove('error');
+        await h.select(name, content);
+        assert.equal(h.context.loadedFileName, '', name);
+        assert.ok(h.context.ui.fileInputLabel.classList.contains('error'), name);
+    }
+    vm.runInContext('var peakRedetectAsking = true;', h.context);
+    await h.select('ok.xy', '10 1\n11 2\n12 3\n');
+    assert.equal(h.context.loadedFileName, '');
+    assert.match(h.statuses.at(-1).message, /answer the open question first/);
+    vm.runInContext('peakRedetectAsking = false;', h.context);
+    await h.select('ok.xy', '10 1\n11 2\n12 3\n');
+    assert.equal(h.context.loadedFileName, 'ok.xy');
 });

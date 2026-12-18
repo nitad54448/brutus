@@ -71,6 +71,16 @@ ui.fileInput.addEventListener('change', async (e) => {
         showStatus(`${file.name} was not loaded: an indexing run started while it was being read. Load it again when the run ends.`, 'error');
         return;
     }
+    // Nor while "Re-detect the peaks?" is open (a Strip Kα₂, preset or
+    // wavelength change asked before replacing hand-edited peaks). The answer
+    // is dropped once another pattern is in (confirmPeakRedetect), but the
+    // control it was about already shows the new value: a file with no
+    // wavelength of its own was installed with it -- stripped data under the
+    // unstripped wavelength, or the reverse.
+    if (typeof peakRedetectAsking !== 'undefined' && peakRedetectAsking) {
+        showStatus(`${file.name} was not loaded: answer the open question first, then load it again.`, 'error');
+        return;
+    }
     let parsed;
     const _perfParseEnd = perfStart('parseFile');
     try {
@@ -87,6 +97,7 @@ ui.fileInput.addEventListener('change', async (e) => {
 
     if (!parsed || !parsed.tth || parsed.tth.length === 0) {
         showStatus("Could not read data from file.", "error");
+        ui.fileInputLabel.classList.add('error');
         return;
     }
     const notes = [...containerNotes, ...(Array.isArray(parsed.notes) ? parsed.notes : [])];
@@ -98,6 +109,7 @@ ui.fileInput.addEventListener('change', async (e) => {
     
     if (tth_in.length !== int_in.length) {
         showStatus(`Error: Data file is corrupt. Mismatched column lengths.`, "error");
+        ui.fileInputLabel.classList.add('error');
         return;
     }
 
@@ -139,6 +151,7 @@ ui.fileInput.addEventListener('change', async (e) => {
 
     if (tth_out.length === 0) {
          showStatus("Error: No valid data could be read from file.", "error");
+        ui.fileInputLabel.classList.add('error');
         return;
     }
     if (negativeCount > 0) {
@@ -189,6 +202,7 @@ ui.fileInput.addEventListener('change', async (e) => {
 
     if (tth_out.length === 0) {
          showStatus("Error: No non-zero intensity data found.", "error");
+         ui.fileInputLabel.classList.add('error');
          return;
     }
     // A pattern of one or two points cannot be searched for peaks; loading it

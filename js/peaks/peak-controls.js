@@ -22,11 +22,21 @@ function logSliderToValue(position) {
 // the call is deferred to the timer. Cancellable, unlike debounce(): a
 // re-detection still pending from a range or wavelength change must not fire
 // after a hand edit made within its 250 ms and replace that edit
-// (cancelPendingFindPeaks, called wherever peaksManuallyEdited is set).
+// (cancelPendingFindPeaks, called on every hand edit and session reset).
+//
+// Nor on another pattern: a change made just before a file load, a project
+// open or a run restore (a typed limit whose 'change' fires on the blur of
+// the click that opens it) re-detected the peaks of the session that replaced
+// it, discarding a restored run's own peak list. Every load, open, restore and
+// unload assigns a new fullExperimentalData object.
 let pendingFindPeaks = null;
 const debouncedFindPeaks = (...args) => {
     clearTimeout(pendingFindPeaks);
-    pendingFindPeaks = setTimeout(() => { pendingFindPeaks = null; findPeaks(...args); }, 250);
+    const pattern = fullExperimentalData;
+    pendingFindPeaks = setTimeout(() => {
+        pendingFindPeaks = null;
+        if (fullExperimentalData === pattern) findPeaks(...args);
+    }, 250);
 };
 const cancelPendingFindPeaks = () => { clearTimeout(pendingFindPeaks); pendingFindPeaks = null; };
 // Hand edits of the peak list, counted (markPeaksEdited, js/peaks/peak-table.js),
@@ -34,8 +44,12 @@ const cancelPendingFindPeaks = () => { clearTimeout(pendingFindPeaks); pendingFi
 let peakHandEdits = 0;
 const notePeakHandEdit = () => { peakHandEdits++; cancelPendingFindPeaks(); };
 let peakHandEditsAtRedrawRequest = 0;
+// The pattern the last redraw request was made on: a session that replaced it
+// within the 250 ms has drawn itself, and its peaks are its own.
+let redrawRequestPattern = null;
 const runUpdateAndRedraw = debounce(() => {
     if (isIndexing) return;
+    if (fullExperimentalData !== redrawRequestPattern) return;
     if (!fullExperimentalData || !fullExperimentalData.tth.length) return;
     // A hand edit made within the 250 ms this redraw waited. The data and the
     // plot still follow the new radiation (the controls already show it), but
@@ -80,6 +94,7 @@ const runUpdateAndRedraw = debounce(() => {
 // one that runs.
 const debouncedUpdateAndRedraw = () => {
     peakHandEditsAtRedrawRequest = peakHandEdits;
+    redrawRequestPattern = fullExperimentalData;
     runUpdateAndRedraw();
 };
 // log slider, 

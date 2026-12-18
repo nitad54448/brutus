@@ -238,6 +238,15 @@ function monteCarloPolish(sol, data, state, opts) {
         // (swap-search.js holds it fixed the same way).
         const z0 = sol.zero_correction || 0;
         const carryZero = refineZero || z0 !== 0;
+        // The zero explored: within zeroMax of the parent's, and within the
+        // bound every refinement applies (polishZeroMax, 1 deg). The parent's
+        // own value always stays inside, so a parent beyond the bound (an old
+        // project) can move toward it but not further out. Without the bound a
+        // parent at 0.95 deg came back at up to 1.15 deg when the polish did not
+        // take: the annealed zero was reported as it stood.
+        const zBound = BRUTUS_LIMITS.monteCarlo.polishZeroMax;
+        const zLo = Math.max(z0 - zeroMaxDeg, Math.min(z0, -zBound));
+        const zHi = Math.min(z0 + zeroMaxDeg, Math.max(z0, zBound));
 
         // --- reference state -------------------------------------------------
         const baseCell = mcParamsToCell(p0, system, max_volume, sol.lattice, data);
@@ -281,8 +290,8 @@ function monteCarloPolish(sol, data, state, opts) {
             if (refineZero) {
                 trialZ = curZ + mcGauss(rng) * zeroStepDeg * stepMul;
                 if (!isFinite(trialZ)) break trial;
-                if (trialZ < z0 - zeroMaxDeg) trialZ = z0 - zeroMaxDeg;
-                if (trialZ > z0 + zeroMaxDeg) trialZ = z0 + zeroMaxDeg;
+                if (trialZ < zLo) trialZ = zLo;
+                if (trialZ > zHi) trialZ = zHi;
             }
 
             const trialCell = mcParamsToCell(trialP, system, max_volume, sol.lattice, data);
@@ -452,7 +461,9 @@ function mcErrorsAtFixedCell(cell, data, state, ctx) {
 
         const needCell = (minIndexed[system] || 6);
         if (rows.length < needCell) return null;
-        const useZeroColumn = refineZero && rows.length >= needCell + 1;
+        // The rule of refineAndTestSolution: the zero is a column of its own
+        // while that leaves at least one degree of freedom.
+        const useZeroColumn = refineZero && rows.length > MC_NPAR[system] + 1;
 
         let designRows = rows, targets = qv;
         if (refineZero && !useZeroColumn) {
@@ -488,8 +499,11 @@ function mcLeastSquaresPolish(cell, data, state, ctx) {
         const { rows, qv, qCorr, tthRads } = _mcPairPeaks(peaks_sorted_by_q, refl, z, wavelength, ctx.tolFn, system, refineZero);
 
         const needCell = (minIndexed[system] || 6);
-        const needWithZero = needCell + 1;
-        const useZeroColumn = refineZero && rows.length >= needWithZero;
+        // The rule of refineAndTestSolution: the zero is a column of its own
+        // while that leaves at least one degree of freedom. It used to need
+        // one pair more than the minimum, so a cell refined with its zero
+        // (seven monoclinic pairs, four cubic) had it held here.
+        const useZeroColumn = refineZero && rows.length > MC_NPAR[system] + 1;
         if (rows.length < needCell) return null;
 
         let designRows = rows, targets = qv;

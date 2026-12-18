@@ -89,15 +89,23 @@
             const r = built[i];
             const t = parseFloat(r.header.STEPTIME);
             if (Number.isFinite(t)) stepTime = t;
-            if (!(r.tth[0] > tth[tth.length - 1])) {
+            // A range that starts at the angle where the previous one ended
+            // (5-30 deg, then 30-90 deg) shares that one point: it is joined,
+            // and the shared angle is kept once, from the earlier range. It
+            // used to count as an overlap, and the range and every later one
+            // were dropped.
+            let rTth = r.tth, rInt = r.intensity;
+            if (Math.abs(rTth[0] - tth[tth.length - 1]) <= 1e-5) { rTth = rTth.slice(1); rInt = rInt.slice(1); }
+            if (!rTth.length) continue;
+            if (!(rTth[0] > tth[tth.length - 1])) {
                 notes.push(`UXD: range ${i + 1} of ${built.length} overlaps the previous one; it and any later ranges were not loaded.`);
                 console.warn(notes[notes.length - 1]);
                 break;
             }
             const scale = (!r.cps && !built[0].cps && baseTime > 0 && stepTime > 0 && stepTime !== baseTime) ? baseTime / stepTime : 1;
             if (scale !== 1) notes.push(`UXD: range ${i + 1} counted ${stepTime} s per step (range 1: ${baseTime} s); its counts were scaled to match.`);
-            tth = tth.concat(r.tth);
-            intensity = intensity.concat(scale === 1 ? r.intensity : r.intensity.map(y => y * scale));
+            tth = tth.concat(rTth);
+            intensity = intensity.concat(scale === 1 ? rInt : rInt.map(y => y * scale));
         }
         return notes.length ? { tth, intensity, radiation, notes } : { tth, intensity, radiation };
     };

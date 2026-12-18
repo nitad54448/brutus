@@ -81,9 +81,11 @@ function refineAndTestSolution( initialParams, data, state, postMessage_func ) {
 
     // --- REFINEMENT LOGIC ---
     {
-        // `quiet`: a trial of the zero scan below; its failures are expected
-        // and must not inflate the diagnostics that explain an empty run.
-        const pair_and_fit = (zero_corr_deg, quiet = false) => {
+        // `quiet`: a trial of the zero scan below, or round 2; their failures
+        // are expected (round 1 stands) and must not inflate the diagnostics
+        // that explain an empty run. `reflections`: the line list to pair
+        // with, the starting cell's unless round 2 passes its own.
+        const pair_and_fit = (zero_corr_deg, quiet = false, reflections = all_possible_reflections) => {
             const cands = [];
             for (let i = 0; i < n_all; i++) {
                 const original_idx = original_indices[i];
@@ -97,10 +99,10 @@ function refineAndTestSolution( initialParams, data, state, postMessage_func ) {
                 }
                 const tolerance = local_get_q_tolerance(original_idx);
                 let best_match_idx = -1, min_diff = Infinity;
-                let low = 0, high = all_possible_reflections.length - 1;
-                while (low <= high) { let mid = Math.floor((low + high) / 2); if (all_possible_reflections[mid].q < q_to_match) low = mid + 1; else high = mid - 1; }
-                for (let j = Math.max(0, high - 1); j <= Math.min(all_possible_reflections.length - 1, low + 1); j++) {
-                    const diff = Math.abs(all_possible_reflections[j].q - q_to_match);
+                let low = 0, high = reflections.length - 1;
+                while (low <= high) { let mid = Math.floor((low + high) / 2); if (reflections[mid].q < q_to_match) low = mid + 1; else high = mid - 1; }
+                for (let j = Math.max(0, high - 1); j <= Math.min(reflections.length - 1, low + 1); j++) {
+                    const diff = Math.abs(reflections[j].q - q_to_match);
                     if (diff < min_diff) { min_diff = diff; best_match_idx = j; }
                 }
                 if (best_match_idx !== -1 && min_diff < tolerance) {
@@ -120,7 +122,7 @@ function refineAndTestSolution( initialParams, data, state, postMessage_func ) {
             const indexed_pairs = [];
             const peak_indices = [];
             for (const c of claimed) {
-                const { h, k, l } = all_possible_reflections[c.best_match_idx];
+                const { h, k, l } = reflections[c.best_match_idx];
                 indexed_pairs.push({ q_obs: q_obs[c.i], q_corr: c.q_to_match, hkl: [h, k, l] });
                 peak_indices.push(c.original_idx);
             }
@@ -179,11 +181,53 @@ function refineAndTestSolution( initialParams, data, state, postMessage_func ) {
         // Round 2 (only when refining zero): re-pair using the round-1 estimate.
         // It is kept only if it pairs at least as many peaks: a poor first
         // zero re-paired fewer lines and still replaced round 1.
+        //
+        // The peaks corrected by the round-1 zero are paired first with the
+        // lines of the round-1 CELL, the one that zero was fitted with. Paired
+        // only with the starting cell's lines, as they were, the starting
+        // cell's error was still in the matching: on synthetic orthorhombic
+        // and monoclinic patterns from cells 0.8 % off, round 2 lost lines and
+        // far fewer cells were found. That pairing is kept only if its cell
+        // would pass the M(20) threshold: a round-1 cell with one axis off can
+        // pair its own lines with more peaks, wrongly, and the cell was then
+        // rejected where the starting lines gave a good one. Otherwise (and
+        // when the round-1 cell has no lines) round 2 is what it was: the
+        // starting cell's lines.
+        const lineCell = (solution) => {
+            const cell = extractCellFromFit(solution, system);
+            if (cell && system === 'hexagonal' && initialParams.lattice === 'R') cell.lattice = 'R';
+            return cell;
+        };
+        // The M(20) the cell of a fit is judged by below (first n_20 peaks,
+        // corrected by its zero); -Infinity when that cell would be refused.
+        const m20OfFit = (fit) => {
+            const cell = lineCell(fit.solution);
+            if (!cell || !cellWithinPhysicalLimits(cell, data)) return -Infinity;
+            const z = fit.solution[fit.solution.length - 1] * DEG;
+            if (!(Math.abs(z) <= BRUTUS_LIMITS.monteCarlo.polishZeroMax)) return -Infinity;
+            const corrected = [];
+            for (let i = 0; i < n_20; i++) {
+                const p = peaks_sorted_by_q[i];
+                const t = Math.min(180 - 1e-4, Math.max(1e-4, p.tth - z));
+                corrected.push({ ...p, q: (4 * Math.sin(t * RAD / 2) ** 2) / (wavelength ** 2), tth: t });
+            }
+            const { m20 } = calculateFiguresOfMerit(generateQArray_for_worker(cell, q_max, wavelength), corrected,
+                                                    impurity_peaks, local_get_q_tolerance, wavelength);
+            return Number.isFinite(m20) ? m20 : -Infinity;
+        };
         if (result && refineZero) {
             const z1_deg = result.fit.solution[result.fit.solution.length - 1] * DEG;
             if (Math.abs(z1_deg) > 1e-4) {
-                const result2 = pair_and_fit(z1_deg);
-                if (result2 && result2.indexed_pairs.length >= result.indexed_pairs.length) result = result2;
+                const pairsBefore = result.indexed_pairs.length;
+                const ownCell = lineCell(result.fit.solution);
+                const ownLines = ownCell ? generateHKL_for_worker(ownCell, q_max, d_min, wavelength) : null;
+                const byOwnLines = ownLines && ownLines.length ? pair_and_fit(z1_deg, true, ownLines) : null;
+                if (byOwnLines && byOwnLines.indexed_pairs.length >= pairsBefore && m20OfFit(byOwnLines.fit) > min_m20) {
+                    result = byOwnLines;
+                } else {
+                    const result2 = pair_and_fit(z1_deg, true);
+                    if (result2 && result2.indexed_pairs.length >= pairsBefore) result = result2;
+                }
             }
         }
 

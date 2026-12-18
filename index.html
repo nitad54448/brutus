@@ -155,10 +155,14 @@
         document.body.appendChild(version);
     }, { once: true });
     </script>
-    <link href="css/inter-font.css" rel="stylesheet">
-    <link rel="stylesheet" href="css/styles.css">
-    <link rel="stylesheet" href="css/workspace.css">
-    <link rel="stylesheet" href="css/dialogs.css">
+    <!-- The stylesheets carry the version by hand (the loader above stamps
+         only scripts): without it a browser could keep an old stylesheet under
+         new markup after an update. tests/check_ui_regressions.mjs checks that
+         every ?v= here equals APP_VERSION in js/core/version.js. -->
+    <link href="css/inter-font.css?v=20261218.3" rel="stylesheet">
+    <link rel="stylesheet" href="css/styles.css?v=20261218.3">
+    <link rel="stylesheet" href="css/workspace.css?v=20261218.3">
+    <link rel="stylesheet" href="css/dialogs.css?v=20261218.3">
 </head>
 <body class="app-shell">
     <header class="workspace-header">
@@ -198,56 +202,6 @@
     <div id="app-container">
         <div id="controls-panel">
 
-            <!-- Save-as format menu -->
-            <div id="save-menu-overlay">
-                <div id="save-menu-modal" role="dialog" aria-modal="true" aria-labelledby="save-menu-title" aria-describedby="save-menu-description" tabindex="-1">
-                    <h3 id="save-menu-title">Save data as</h3>
-                    <p id="save-menu-description" class="save-sub">Choose a format, then pick the folder and file name in the save dialog.</p>
-                    <label class="save-field">
-                        Format
-                        <select id="save-format-select">
-                            <option value="xy">XY — 2&theta; intensity (.xy)</option>
-                            <option value="csv">CSV — 2&theta;,intensity (.csv)</option>
-                            <option value="dat">DAT — whitespace 2 columns (.dat)</option>
-                            <option value="xrdml">Panalytical XRDML (.xrdml)</option>
-                            <option value="brukerxml">Bruker RawData XML (.xml)</option>
-                            <option value="uxd">Bruker UXD (.uxd)</option>
-                            <option value="gsas">GSAS ESD (.esd)</option>
-                        </select>
-                    </label>
-                    <div id="save-menu-msg" role="status" aria-live="polite"></div>
-                    <div id="save-menu-buttons">
-                        <button id="save-menu-cancel" class="btn btn-secondary">Cancel</button>
-                        <button id="save-menu-confirm" class="btn btn-primary">Save</button>
-                    </div>
-                </div>
-            </div>
-
-            <!-- General notice / confirmation (large report, large history) -->
-            <div id="notice-overlay">
-                <div id="notice-modal" role="alertdialog" aria-modal="true" aria-labelledby="notice-title" aria-describedby="notice-text">
-                    <h3 id="notice-title"></h3>
-                    <p id="notice-text" class="save-sub"></p>
-                    <div id="notice-buttons">
-                        <button id="notice-cancel" class="btn btn-secondary">Cancel</button>
-                        <button id="notice-confirm" class="btn btn-primary">OK</button>
-                    </div>
-                </div>
-            </div>
-
-            <div id="unload-overlay">
-                <div id="unload-modal" role="dialog" aria-modal="true" aria-labelledby="unload-title">
-                    <h3 id="unload-title">Unload file</h3>
-                    <p class="save-sub">This clears the session and returns Brutus to its opening state. It cannot be undone.</p>
-                    <p id="unload-file"></p>
-                    <ul id="unload-losses"></ul>
-                    <div id="unload-buttons">
-                        <button id="unload-cancel" class="btn btn-secondary">Cancel</button>
-                        <button id="unload-confirm" class="btn btn-primary">Unload</button>
-                    </div>
-                </div>
-            </div>
-
             <div class="tab-buttons" role="tablist" aria-label="Workflow steps">
                 <button class="tab-btn active" role="tab" aria-selected="true" aria-controls="data-tab-content" data-tab="data" title="Pattern and radiation">Data</button>
                 <button class="tab-btn" role="tab" aria-selected="false" aria-controls="peaks-tab-content" data-tab="peaks" title="Background and peak positions">Peaks</button>
@@ -262,7 +216,7 @@
                 <div id="data-tab-content" class="tab-content-panel active" role="tabpanel">
                     <div class="control-group full-width">
                         <h3 class="section-title">Pattern</h3>
-                        <input type="file" id="file-input" class="hidden" accept=".xy,.csv,.txt,.dat,.asc,.prn,.xrdml,.xml,.brml,.ras,.esd,.std,.fxye,.fxy,.udf,.uxd,.xra,.gsa,.cif">
+                        <input type="file" id="file-input" class="hidden" accept=".xy,.xye,.csv,.txt,.dat,.asc,.prn,.mdi,.xrdml,.xml,.brml,.ras,.esd,.std,.fxye,.fxy,.udf,.uxd,.xra,.gsa,.cif">
                         <details id="file-meta-acc" class="meta-acc is-empty"><summary id="file-meta-name" title="">No file loaded</summary><div class="sol-body"><dl id="file-meta" class="meta-dl"></dl></div></details>
                     </div>
                     <div class="control-group full-width">
@@ -657,6 +611,59 @@
       <button id="sg-run" class="btn btn-primary">Run scan</button>
     </div>
   </div>
+</div>
+<!-- The dialogs below were inside #controls-panel, whose z-index makes it a stacking
+     context of its own: their z-index then counted only inside the panel, and the status
+     toast (with its Undo button) and the context menu were drawn above them. At body
+     level, after the other overlays, they cover the page like the other dialogs. -->
+<!-- Save-as format menu -->
+<div id="save-menu-overlay">
+    <div id="save-menu-modal" role="dialog" aria-modal="true" aria-labelledby="save-menu-title" aria-describedby="save-menu-description" tabindex="-1">
+        <h3 id="save-menu-title">Save data as</h3>
+        <p id="save-menu-description" class="save-sub">Choose a format, then pick the folder and file name in the save dialog.</p>
+        <label class="save-field">
+            Format
+            <select id="save-format-select">
+                <option value="xy">XY — 2&theta; intensity (.xy)</option>
+                <option value="csv">CSV — 2&theta;,intensity (.csv)</option>
+                <option value="dat">DAT — whitespace 2 columns (.dat)</option>
+                <option value="xrdml">Panalytical XRDML (.xrdml)</option>
+                <option value="brukerxml">Bruker RawData XML (.xml)</option>
+                <option value="uxd">Bruker UXD (.uxd)</option>
+                <option value="gsas">GSAS ESD (.esd)</option>
+            </select>
+        </label>
+        <div id="save-menu-msg" role="status" aria-live="polite"></div>
+        <div id="save-menu-buttons">
+            <button id="save-menu-cancel" class="btn btn-secondary">Cancel</button>
+            <button id="save-menu-confirm" class="btn btn-primary">Save</button>
+        </div>
+    </div>
+</div>
+
+<!-- General notice / confirmation (large report, large history) -->
+<div id="notice-overlay">
+    <div id="notice-modal" role="alertdialog" aria-modal="true" aria-labelledby="notice-title" aria-describedby="notice-text">
+        <h3 id="notice-title"></h3>
+        <p id="notice-text" class="save-sub"></p>
+        <div id="notice-buttons">
+            <button id="notice-cancel" class="btn btn-secondary">Cancel</button>
+            <button id="notice-confirm" class="btn btn-primary">OK</button>
+        </div>
+    </div>
+</div>
+
+<div id="unload-overlay">
+    <div id="unload-modal" role="dialog" aria-modal="true" aria-labelledby="unload-title">
+        <h3 id="unload-title">Unload file</h3>
+        <p class="save-sub">This clears the session and returns Brutus to its opening state. It cannot be undone.</p>
+        <p id="unload-file"></p>
+        <ul id="unload-losses"></ul>
+        <div id="unload-buttons">
+            <button id="unload-cancel" class="btn btn-secondary">Cancel</button>
+            <button id="unload-confirm" class="btn btn-primary">Unload</button>
+        </div>
+    </div>
 </div>
 
 <footer id="workspace-status"><span id="workspace-state">Ready</span><span id="snap-readout" title="Position under the pointer on the plot: 2θ, d and Q (and hkl when snapping to a calculated line)"></span><span id="workspace-solution">No solution selected</span><span id="gpu-chip" hidden title="WebGPU could not be initialised in this browser. Orthorhombic, monoclinic and triclinic need it and are disabled; cubic, tetragonal and hexagonal run on the CPU. See Help, section WebGPU.">CPU only</span><span id="app-footer">Brutus</span></footer>

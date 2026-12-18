@@ -10,7 +10,13 @@
      */
     const parseDataFile = (text, fileName = "") => {
         const limits = BRUTUS_LIMITS.parsers;
-        const lines = text.trim().split(/\r?\n/);
+        // Quoted CSV ("10.0","1234"): the quotes go. A quoted field holding one
+        // comma between digits ("10,5";"1234,5") is one number with a decimal
+        // comma -- a separator cannot sit inside a field -- and gets a dot.
+        const unquote = (line) => line.indexOf('"') < 0 ? line
+            : line.replace(/"([^"]*)"/g, (_, field) => /^\s*[+-]?\d+,\d+\s*$/.test(field) ? field.replace(',', '.') : field)
+                  .replace(/"/g, '');
+        const lines = text.trim().split(/\r?\n/).map(unquote);
         const tth = [], intensity = [];
         let last_x = -Infinity;
         let suspicious_steps = 0;
@@ -26,7 +32,16 @@
         // "wavelength = 0.15406 nm" (or "nanometers"); nm is converted, anything
         // else is angstroms. A decimal comma ("1,5406") is read too: skipped,
         // the file silently kept the previous radiation.
-        const WAVELENGTH_RX = /(?:wave\s*-?\s*length|lambda|\u03bb)\s*(?:\(\s*(nm|a|\u00e5|ang\w*)\s*\))?\s*[:=]?\s*([0-9]*[.,][0-9]+)\s*(nm\b|nanomet\w*)?/i;
+        //
+        // The value must be set off from the keyword: by its unit in brackets,
+        // or by ':', '=', ',' or ';', or by a space. A comma is a decimal mark
+        // only with digits on both sides. Without both rules a comma used as
+        // a separator was read as one: "Wavelength,2.2897" gave 0.2 Å and
+        // "Lambda1,2 = 1.54056, 1.54439" 1.2 Å, both inside the plausible
+        // range, so every d-spacing came out wrong. The unit may be written in
+        // brackets of either kind; U+FFFD is an "Å" written in Latin-1 and
+        // decoded as UTF-8, U+212B the Angstrom sign.
+        const WAVELENGTH_RX = /(?:wave\s*-?\s*length|lambda|\u03bb)(?:\s*[(\[]\s*(nm|a|\u00e5|\u212b|\ufffd|ang\w*)\s*[)\]]\s*[:=,;]?\s*|\s*[:=,;]\s*|\s+)([0-9]+,[0-9]+|[0-9]*\.[0-9]+)\s*(nm\b|nanomet\w*)?/i;
         let headerWavelengthNm = false;
         const noteWavelength = (line) => {
             if (headerWavelength !== null) return;

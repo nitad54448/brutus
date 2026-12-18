@@ -30,7 +30,11 @@
     // (a free-format file) whitespace tokens are used.
     const parseGsasFile = (text) => {
         const lines = text.split(/\r?\n/);
-        const bankAt = lines.findIndex(l => /^\s*BANK\b/i.test(l));
+        // The BANK line is the one format detection recognised (detect.js):
+        // "BANK" followed by numbers. A title such as "Bank 3 of SRM 660b"
+        // matched the looser test and was refused as BINTYP 'SRM'.
+        const isBankLine = l => /^BANK\s+\d+\s+\d+/i.test(l.trim());
+        const bankAt = lines.findIndex(isBankLine);
         if (bankAt < 0) throw new Error("GSAS Parse Error: no BANK line.");
         const bank = lines[bankAt].trim().split(/\s+/);
         const binTyp = (bank[4] || '').toUpperCase();
@@ -56,13 +60,22 @@
         const recs = [];
         for (let i = bankAt + 1; i < lines.length; i++) {
             const l = lines[i].replace(/\s+$/, '');
-            if (/^\s*BANK\b/i.test(l)) break;
-            if (l === '' || /^\s*#/.test(l) || /[a-cf-z]/i.test(l)) continue;
+            if (isBankLine(l)) break;
+            // NaN and Inf (as gfortran writes them) are values, not letters:
+            // dropping their line moved the rest of the scan up to ten steps.
+            if (l === '' || /^\s*#/.test(l) || /[a-cf-z]/i.test(l.replace(/\b(?:nan|inf(?:inity)?)\b/gi, ''))) continue;
             recs.push(l);
         }
         if (recs.length === 0) throw new Error("GSAS Parse Error: no data records after the BANK line.");
 
         const NUM = /^ *[+-]?(\d+\.?\d*|\.\d+)([eEdD][+-]?\d+)?$/;   // right-justified number
+        // A field that holds no number but keeps the layout: a Fortran
+        // overflow (asterisks) or NaN / Inf. It stays in its place as NaN,
+        // which the loader skips and counts. Dropped, as it was, every later
+        // point moved one step down the angle axis; and one such field made
+        // the whole file fall back to whitespace tokens, which read STD's
+        // NCTR counts as data.
+        const VOID = /^ *(?:\*+|[+-]?(?:nan|inf(?:inity)?)) *$/i;
         const toNum = s => parseFloat(s.trim().replace(/[dD]/, 'e'));
         const tokens = r => r.trim().split(/\s+/).map(toNum);
 
@@ -98,7 +111,8 @@
                 // (Y, sigma) pairs, 16 characters each, intensity FIRST.
                 intensity = byColumns(16, f => {
                     const y = f.slice(0, 8), e = f.slice(8);
-                    return NUM.test(y) && (e.trim() === '' || NUM.test(e)) ? y : null;
+                    if (!(e.trim() === '' || NUM.test(e) || VOID.test(e))) return null;
+                    return NUM.test(y) ? y : VOID.test(y) ? 'NaN' : null;
                 });
                 if (!intensity) {
                     // Free format: whitespace-separated (Y, sigma) pairs.
@@ -108,15 +122,17 @@
                 // STD: NCTR in the first 2 characters of each 8, Y in the other 6.
                 intensity = byColumns(8, f => {
                     const nctr = f.slice(0, 2), y = f.slice(2);
-                    return (nctr.trim() === '' || /^ *\d+$/.test(nctr)) && NUM.test(y) ? y : null;
+                    if (!(nctr.trim() === '' || /^ *\d+$/.test(nctr))) return null;
+                    return NUM.test(y) ? y : VOID.test(y) ? 'NaN' : null;
                 }) || recs.flatMap(tokens);
             }
-            intensity = intensity.filter(Number.isFinite);
+            // Every value stays at its channel, readable or not: the angle of
+            // a point is its index.
             tth = intensity.map((_, i) => start + i * step);
         }
 
         const notes = [];
-        const nBanks = lines.filter(l => /^\s*BANK\b/i.test(l)).length;
+        const nBanks = lines.filter(isBankLine).length;
         if (nBanks > 1) notes.push(`GSAS: this file holds ${nBanks} banks; only the first was loaded.`);
         // NCHAN is the declared point count: drop padding past it, note if short.
         const nChan = parseInt(bank[2], 10);

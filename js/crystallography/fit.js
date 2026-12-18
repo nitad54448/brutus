@@ -202,12 +202,8 @@ const propagateErrors = (system, fitResult, cell) => {
                 break;
             case 'monoclinic': {
                 const toVec = (p) => {
-                    const c = extractCellFromFit(p, 'monoclinic');
-                    if (!c) return null;
-                    // The canonical beta is folded into [90, 180). That fold
-                    // has a cusp at 90 degrees and would erase its derivative.
-                    const beta = Math.acos(-p[3] / (2 * Math.sqrt(p[0] * p[2]))) * DEG;
-                    return [c.a, c.b, c.c, beta];
+                    const m = monoclinicFromParams(p);
+                    return m ? [m.a, m.b, m.c, m.beta] : null;
                 };
                 Object.assign(errors, propagateCellErrorsNumerically(
                     fitResult.solution.slice(0, 4), V, toVec, ['s_a', 's_b', 's_c', 's_beta']));
@@ -233,8 +229,14 @@ const propagateErrors = (system, fitResult, cell) => {
         const nCell = cell_param_count[system];
         if (nCell && num_params >= nCell && fitResult.solution && fitResult.solution.length >= nCell) {
             const toVolume = (p) => {
-                const c = extractCellFromFit(p, system);
-                const v = c ? getVolume(c) : NaN;
+                let v = NaN;
+                if (system === 'monoclinic') {
+                    const m = monoclinicFromParams(p);
+                    if (m) v = m.a * m.b * m.c * m.sinBeta;
+                } else {
+                    const c = extractCellFromFit(p, system);
+                    if (c) v = getVolume(c);
+                }
                 return Number.isFinite(v) && v > 0 ? [v] : null;
             };
             Object.assign(errors, propagateCellErrorsNumerically(fitResult.solution.slice(0, nCell), V, toVolume, ['s_V']));
@@ -246,6 +248,24 @@ const propagateErrors = (system, fitResult, cell) => {
     } catch (e) { console.error("Error during propagation:", e); }
     
     return errors;
+};
+// Monoclinic a, b, c and beta from the fitted reciprocal parameters
+// (A = a*^2, B = b*^2, C = c*^2, D = 2a*c* cos beta*), for the uncertainty
+// propagation above. Not extractCellFromFit: its limit of 150 degrees on beta
+// is a search bound, and the finite-difference steps of a cell refined just
+// below it crossed the limit, so every standard deviation of the cell, s_V
+// included, was lost. Nor is beta folded into [90, 180) here: the fold has a
+// cusp at 90 degrees and would erase its derivative. a and c do not depend on
+// the fold (sin^2 is the same).
+const monoclinicFromParams = (p) => {
+    const [A, B, C, D] = p;
+    if (!(A > 0 && B > 0 && C > 0)) return null;
+    const cosBeta = -D / (2 * Math.sqrt(A * C));
+    if (!(Math.abs(cosBeta) < 1)) return null;
+    const sinSq = 1 - cosBeta * cosBeta;
+    if (!(sinSq > 1e-6)) return null;
+    return { a: 1 / Math.sqrt(A * sinSq), b: 1 / Math.sqrt(B), c: 1 / Math.sqrt(C * sinSq),
+             beta: Math.acos(cosBeta) * DEG, sinBeta: Math.sqrt(sinSq) };
 };
 const hkl_search_list_cache = {};
 const get_hkl_search_list = (system) => {

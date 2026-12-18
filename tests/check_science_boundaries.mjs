@@ -437,3 +437,87 @@ test('Refine MC and swap-search cells carry the indexed counts a refined cell ca
         assert.ok(counts[0] <= counts[2] && counts[1] <= counts[3] && counts[0] > 0, JSON.stringify(result));
     }
 });
+
+test('round 2 pairs with the lines of the round-1 cell, and falls back to the starting lines when those mislead', () => {
+    const context = science();
+    // Orthorhombic patterns with a small zero offset, refined from a start
+    // about 0.8 % off. Seeds 10 and 14: paired only with the starting cell's
+    // lines, round 2 lost lines and the cell was rejected. Seed 313: the
+    // round-1 cell has b 0.4 % off, its own lines pair more peaks wrongly,
+    // and only the starting lines give the cell.
+    const result = vm.runInContext(`[10, 14, 313].map(seed => { ${STATE_SETUP}
+        const wavelength = 1.54056, rng = lcg(seed);
+        const truth = {system:'orthorhombic', a: 6 + 8 * (rng() + 0.5), b: 6 + 8 * (rng() + 0.5), c: 6 + 8 * (rng() + 0.5), alpha:90, beta:90, gamma:90};
+        const zero = 0.3 * rng();
+        const peaks = generateHKL_for_analysis(truth, wavelength, 60).slice(0, 25).map(r => ({ tth: r.tth + zero + rng() * 0.03, intensity: 1 }));
+        const f = 1 + 0.016 * rng();
+        const start = {...truth, a: truth.a * f, b: truth.b / f, c: truth.c * (1 + 0.016 * rng())};
+        const data = {peaks, wavelength, tth_error: 0.04, max_volume: 5000, impurity_peaks: 0, refineZero: true};
+        const state = mkState(peaks, wavelength);
+        const posted = [];
+        refineAndTestSolution(start, data, state, m => { if (m.type === 'solution') posted.push(m.payload); });
+        const best = posted[0];
+        return { seed, found: !!best && ['a', 'b', 'c'].every(k => Math.abs(best[k] - truth[k]) < 0.02),
+                 cell: best && [best.a, best.b, best.c, best.m20], diag: state.diag };
+    })`, context);
+    for (const r of result) assert.ok(r.found, JSON.stringify(r));
+});
+
+test('Refine MC keeps the zero within the 1 degree bound, and a parent beyond it only moves toward it', () => {
+    const context = science();
+    const result = vm.runInContext(`(() => { ${STATE_SETUP}
+        // The least-squares polish does not take (as when its fit fails), so
+        // the annealed zero is what the result reports.
+        mcLeastSquaresPolish = () => null;
+        const wavelength = 1.54056, truth = {system:'cubic', a:5.4309, b:5.4309, c:5.4309, alpha:90, beta:90, gamma:90};
+        const run = (trueZero, parentZero) => {
+            const peaks = generateHKL_for_analysis(truth, wavelength, 120).slice(0, 12).map(r => ({ tth: r.tth + trueZero, intensity: 1 }));
+            // A tolerance wide enough that the parent indexes every peak.
+            const data = {peaks, wavelength, tth_error: 0.2, max_volume: 1000, impurity_peaks: 0, refineZero: true};
+            const out = monteCarloPolish({...truth, zero_correction: parentZero}, data, mkState(peaks, wavelength), { iterations: 600, seed: 7 });
+            return out ? out.zero_correction : null;
+        };
+        return { inside: run(1.1, 0.95), beyond: run(1.5, 1.4) };
+    })()`, context);
+    // The data pull the zero to 1.1 deg; it stops at the bound.
+    assert.ok(result.inside !== null && Math.abs(result.inside) <= 1 + 1e-12, JSON.stringify(result));
+    // A parent at 1.4 deg (an old project) is not pinned to 1 deg; it moves toward the bound, never away.
+    assert.ok(result.beyond === null || result.beyond <= 1.4 + 1e-12, JSON.stringify(result));
+});
+
+test('Refine MC fits the zero by the rule of indexing: four cubic peaks leave it a degree of freedom', () => {
+    const context = science();
+    const result = vm.runInContext(`(() => { ${STATE_SETUP}
+        const wavelength = 1.54056, truth = {system:'cubic', a:5.4309, b:5.4309, c:5.4309, alpha:90, beta:90, gamma:90};
+        const peaks = generateHKL_for_analysis(truth, wavelength, 120).slice(0, 4).map(r => ({ tth: r.tth + 0.05, intensity: 1 }));
+        const state = mkState(peaks, wavelength);
+        const data = {peaks, wavelength, tth_error: 0.1, max_volume: 1000, impurity_peaks: 0, refineZero: true};
+        const polished = mcLeastSquaresPolish({...truth, zero_correction: 0}, data, state,
+            { tolFn: (idx) => get_q_tolerance(idx, state.tth_obs_rad, wavelength, 0.1) });
+        return polished && { zero: polished.zero_correction, a: polished.a, sZero: polished.errors && polished.errors.s_zero };
+    })()`, context);
+    // Refinement fits the zero with four cubic peaks (cell + zero, two degrees of freedom); the polish used
+    // to hold it at 0 and gave a = 5.421. The zero column is linear in the zero, so the fit is close, not exact.
+    assert.ok(result && Math.abs(result.zero - 0.05) < 5e-4, JSON.stringify(result));
+    assert.ok(Math.abs(result.a - 5.4309) < 1e-4, JSON.stringify(result));
+    assert.ok(Number.isFinite(result.sZero), 'the fitted zero has its uncertainty');
+});
+
+test('monoclinic uncertainties survive a beta just below the 150 degree search limit', () => {
+    const context = science();
+    const result = vm.runInContext(`[149.9, 149.9995].map(beta => {
+        const a = 7, b = 8, c = 9, s = Math.sin(beta * RAD), co = Math.cos(beta * RAD);
+        const solution = [1 / (a * a * s * s), 1 / (b * b), 1 / (c * c * s * s), -2 * co / (a * c * s * s)];
+        const covarianceMatrix = solution.map((_, i) => solution.map((_, j) => i === j ? (1e-5 * solution[i]) ** 2 : 0));
+        const cell = extractCellFromFit(solution, 'monoclinic');
+        return { beta: cell && cell.beta, errors: propagateErrors('monoclinic', { solution, covarianceMatrix }, cell) };
+    })`, context);
+    for (const r of result) {
+        assert.ok(Math.abs(r.beta - 150) < 0.2, JSON.stringify(r));
+        for (const key of ['s_a', 's_b', 's_c', 's_beta', 's_V']) {
+            assert.ok(Number.isFinite(r.errors[key]) && r.errors[key] > 0, `${key} at beta ${r.beta}: ${JSON.stringify(r.errors)}`);
+        }
+    }
+    // The same cell either side of the limit's edge: the values agree (no jump from the fold or the limit).
+    assert.ok(Math.abs(result[0].errors.s_b / result[1].errors.s_b - 1) < 1e-3, JSON.stringify(result));
+});

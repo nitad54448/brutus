@@ -439,6 +439,9 @@ function applyWorkspace(data) {
         if (typeof resetTthRangeControls === 'function') resetTthRangeControls();
     }
     updatePeakTable(); updateSolutionsTable();
+    // resetSessionState() turned the Solutions lamp gray ("No solutions yet");
+    // a project or run with solutions has them.
+    ui.solutionsLed.className = 'led-indicator ' + (solutions.length ? 'green' : 'gray');
     applySolutionSelection(solutions[data.selected] || null);
     manualSGSelect.value = data.manualSetting || '';
     rebuildManualSG();
@@ -458,20 +461,32 @@ function applyWorkspace(data) {
 // (a history this large can exhaust the browser's memory). A saved project larger than the second limit is confirmed.
 const HISTORY_WARN_BYTES = BRUTUS_LIMITS.workspace.historyWarnBytes;
 const PROJECT_WARN_BYTES = BRUTUS_LIMITS.workspace.projectWarnBytes;
-let historyWarned = false;
+// The size at which the offer is made next. It used to be made once per page:
+// after either answer the history grew without limit and without a word. Kept
+// (all runs), it comes back once the history has doubled; pruned, at the limit
+// again. A project open starts over.
+let historyWarnAt = HISTORY_WARN_BYTES;
+let historyAsking = false;
 // workspaceHistoryBytes(workspaceHistory), kept up to date as runs are added,
 // pruned or loaded: measuring the whole history after every run meant a
 // JSON.stringify of up to 100 MB on the main thread each time.
 let workspaceHistorySize = 0;
 const formatMB = bytes => (bytes / (1024 * 1024)).toFixed(1) + ' MB';
 async function checkHistorySize() {
-    if (historyWarned) return;
-    if (workspaceHistorySize <= HISTORY_WARN_BYTES) return;
-    historyWarned = true;
-    const prune = await showNotice('Large history', `The run history now takes about ${formatMB(workspaceHistorySize)}. A history this large can exhaust the browser's memory. Remove the oldest runs now (the most recent ones are kept)?`, { confirmLabel: 'Remove oldest', cancelLabel: 'Keep all' });
-    if (!prune) return;
-    // Drop the oldest runs until half the limit is left, always keeping the latest.
-    // A pattern shared with a later run stays.
+    if (historyAsking) return;
+    if (workspaceHistorySize <= historyWarnAt) return;
+    historyAsking = true;
+    let prune;
+    try {
+        prune = await showNotice('Large history', `The run history now takes about ${formatMB(workspaceHistorySize)}. A history this large can exhaust the browser's memory. Remove the oldest runs now (the most recent ones are kept)?`, { confirmLabel: 'Remove oldest', cancelLabel: 'Keep all' });
+    } finally { historyAsking = false; }
+    if (!prune) { historyWarnAt = Math.max(HISTORY_WARN_BYTES, 2 * workspaceHistorySize); return; }
+    pruneHistoryForSize();
+    historyWarnAt = HISTORY_WARN_BYTES;
+}
+// Drop the oldest runs until half the warning size is left, always keeping
+// the latest. A pattern shared with a later run stays.
+function pruneHistoryForSize() {
     workspaceHistorySize = pruneWorkspaceHistory(workspaceHistory, HISTORY_WARN_BYTES / 2);
     renderWorkspaceHistory();
     appendWorkspaceLog(`History pruned to ${workspaceHistory.length} run(s), about ${formatMB(workspaceHistorySize)}.`);
@@ -484,7 +499,11 @@ function recordWorkspaceRun(indexing) {
         const started = workspaceRunStarted; workspaceRunStarted = null;
         // A Start that gave up before searching (its reason is already in the
         // Log) is not a run: it used to add a copy of the unchanged session.
-        if (typeof indexingSearchStarted !== 'undefined' && indexingSearchStarted === false) return;
+        // Its "Indexing started" line is closed all the same.
+        if (typeof indexingSearchStarted !== 'undefined' && indexingSearchStarted === false) {
+            appendWorkspaceLog('Indexing ended before searching: no run recorded.');
+            return;
+        }
         // Capture after finalization and the last solutions-table update.
         queueMicrotask(() => {
             try {
@@ -614,7 +633,25 @@ workspaceNode('save-project').addEventListener('click', async () => {
     // The likely one is the browser's limit on the length of one string, which
     // a very long run history can pass ("Invalid string length").
     try {
-        const blob = new Blob([packWorkspaceProject(captureWorkspace(), workspaceHistory, workspaceLog)], { type: 'application/json' });
+        const pack = () => new Blob([packWorkspaceProject(captureWorkspace(), workspaceHistory, workspaceLog)], { type: 'application/json' });
+        let blob = pack();
+        // Open refuses a project above projectMaxMB, so a larger one could be
+        // written (once confirmed) and never opened again. The run history is
+        // what makes it large: offer to prune it, and refuse if still too large.
+        const maxMB = BRUTUS_LIMITS.workspace.projectMaxMB, maxBytes = maxMB * 1024 * 1024;
+        if (blob.size > maxBytes) {
+            const prune = await showNotice('Project too large to open again',
+                `This project file would be ${formatMB(blob.size)}, and a project larger than ${maxMB} MB cannot be opened again. ` +
+                `Most of it is run history: remove the oldest runs (the most recent ones are kept) and save?`,
+                { confirmLabel: 'Remove oldest and save', cancelLabel: 'Cancel' });
+            if (!prune) return;
+            pruneHistoryForSize();
+            blob = pack();
+            if (blob.size > maxBytes) {
+                showStatus(`Could not save the project: even without the older runs it would be ${formatMB(blob.size)}, more than the ${maxMB} MB a project can have to be opened again.`, 'error');
+                return;
+            }
+        }
         if (blob.size > PROJECT_WARN_BYTES && !await showNotice('Large project', `This project file will be ${formatMB(blob.size)} (more than ${formatMB(PROJECT_WARN_BYTES)}), mostly run history. Save it anyway?`, { confirmLabel: 'Save', cancelLabel: 'Cancel' })) return;
         const url = URL.createObjectURL(blob);
         const link = document.createElement('a'); link.href = url;
@@ -629,16 +666,19 @@ workspaceNode('save-project').addEventListener('click', async () => {
 });
 workspaceNode('open-project').addEventListener('click', () => {
     if (isIndexing) return;
-    guardSessionLoss('Opening a project', () => { if (!isIndexing) workspaceNode('project-input').click(); });
+    guardSessionLoss('Opening a project', () => { if (!isIndexing) workspaceNode('project-input').click(); }, { history: true });
 });
 workspaceNode('project-input').addEventListener('change', async e => {
     const file = e.target.files[0]; if (!file) return;
-    const token = ++fileLoadToken;
+    let token = null;
     try {
         // Past this the browser cannot hold the file as one string: say so,
         // instead of its own "Invalid string length".
         const maxMB = BRUTUS_LIMITS.workspace.projectMaxMB;
         if (file.size > maxMB * 1024 * 1024) throw Error(`the file is ${formatMB(file.size)}; a project larger than ${maxMB} MB cannot be read by the browser.`);
+        // Taken after the size check, as a pattern load does: a file refused
+        // at once is not a read, and must not cancel a pattern read in progress.
+        token = ++fileLoadToken;
         const project = JSON.parse(await file.text(), workspaceJsonReviver);
         if (token !== fileLoadToken) return;   // superseded by a newer selection or an unload
         if (isIndexing) { showStatus('Wait for indexing to finish before opening a project.'); return; }
@@ -650,10 +690,13 @@ workspaceNode('project-input').addEventListener('change', async e => {
         restoreWorkspace(project.state);
         workspaceHistory = project.history;   // its runs already share the file's arrays
         workspaceHistorySize = workspaceHistoryBytes(workspaceHistory);
-        historyWarned = false;
+        historyWarnAt = HISTORY_WARN_BYTES;
         workspaceLog.splice(0, workspaceLog.length, ...project.log.slice(-BRUTUS_LIMITS.workspace.logEntries));
         renderWorkspaceHistory(); renderWorkspaceLog();
         appendWorkspaceLog(`Opened project ${file.name}.`);
+        // A history already past the warning size is offered pruning now, not
+        // after the next run.
+        checkHistorySize().catch(error => showStatus(`Could not check the size of the run history: ${error.message}`, 'error'));
     } catch (error) { showStatus(`Could not open project: ${error.message}`, 'error'); }
     finally { e.target.value = ''; }
 });

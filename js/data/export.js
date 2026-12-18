@@ -98,16 +98,28 @@ const buildExportContent = (fmt, pattern) => {
             return { text: out.join('\n') + '\n', ext: 'uxd', mime: 'text/plain' };
         }
         case 'gsas': {
+            // Centidegrees without the binary noise of the product (10.04 * 100
+            // is 1003.9999999999999): twelve significant figures, far beyond
+            // the six decimals of a degree the loader keeps, so nothing that
+            // was read is rounded away -- the step included, whose rounding
+            // would accumulate across the scan.
+            const cdeg = v => Number((v * 100).toPrecision(12));
             // A single point has no step, and a CONST bank with step 0 is
             // refused on reading; any positive step describes one point.
-            const bankStep = step > 0 ? step * 100 : 1;
+            const bankStep = step > 0 ? cdeg(step) : 1;
+            // The title carries the wavelength the data are indexed with, in
+            // the form the GSAS reader takes from a header ("wavelength 1.54056"):
+            // read back, the file sets the radiation it was written under
+            // instead of keeping whatever is set then.
+            const lambda = getExportRadiation().lambda;
+            const title = 'Exported by Brutus' + (Number.isFinite(lambda) && lambda > 0 ? `, wavelength ${num(lambda, 6)}` : '');
             if (irregular) {
                 // FXYE records, so the file is named as one: under .esd a
                 // reader that goes by the extension takes it for (Y, sigma) pairs.
-                out.push('Exported by Brutus');
-                out.push(`BANK 1 ${n} ${n} CONST ${tth[0] * 100} ${bankStep} 0 0 FXYE`);
+                out.push(title);
+                out.push(`BANK 1 ${n} ${n} CONST ${cdeg(tth[0])} ${bankStep} 0 0 FXYE`);
                 for (let i = 0; i < n; i++)
-                    out.push(`${tth[i] * 100} ${intensity[i]} ${Math.sqrt(Math.max(1, intensity[i]))}`);
+                    out.push(`${cdeg(tth[i])} ${intensity[i]} ${Math.sqrt(Math.max(1, intensity[i]))}`);
                 return { text: out.join('\n') + '\n', ext: 'fxye', mime: 'text/plain' };
             }
             // GSAS ESD: title, BANK line, then five (Y, sigma) pairs per
@@ -121,8 +133,17 @@ const buildExportContent = (fmt, pattern) => {
             // As many decimals as fit, so normalised (0-1) or stripped data keep
             // their values: a fixed 2 decimals wrote 0.001-scale data as 0.00.
             // At most 7 characters, so a blank always separates the fields.
+            // Below 0.001 fixed decimals keep two figures or none (2e-7 was
+            // written 0.00000): there, three figures in exponent form, which
+            // Fortran's F8.0 and the reader here both take ("1.23E-4").
             const f8 = (v) => {                   // right-justified 8-char field
                 if (!Number.isFinite(v)) v = 0;
+                if (v !== 0 && Math.abs(v) < 1e-3) {
+                    for (const dp of [2, 1, 0]) {
+                        const s = v.toExponential(dp).toUpperCase();
+                        if (s.length <= 7) return s.padStart(8);
+                    }
+                }
                 for (let dp = 6; dp >= 1; dp--) {
                     const s = v.toFixed(dp);
                     if (s.length <= 7) return s.padStart(8);
@@ -153,8 +174,8 @@ const buildExportContent = (fmt, pattern) => {
             }
             if (buf.length) dataLines.push(buf);
             const lines = [
-                'Exported by Brutus'.padEnd(80),
-                `BANK 1 ${n} ${dataLines.length} CONST ${tth[0] * 100} ` +
+                title.padEnd(80),
+                `BANK 1 ${n} ${dataLines.length} CONST ${cdeg(tth[0])} ` +
                     `${bankStep} 0 0 ESD`,
                 ...dataLines,
             ];

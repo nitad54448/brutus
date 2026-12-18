@@ -346,6 +346,31 @@ test('a hand edit made while a radiation redraw is pending keeps the redraw but 
     assert.equal(h.calls.findPeaks, 2);
 });
 
+test('a re-detection or redraw still pending when another pattern comes in is dropped', async () => {
+    const h = harness();
+    h.context.debounce = (fn, ms) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };
+    h.load('js/peaks/peak-controls.js');
+    let redraws = 0;
+    h.context.countRedraw = () => { redraws++; };
+    const install = values => h.evaluate(`fullExperimentalData = { tth: [10, 11, 12], intensity: ${JSON.stringify(values)} };
+        workingExperimentalData = fullExperimentalData;`);
+    h.evaluate('setExperimentalTrace = () => countRedraw(); updateWorkingData = () => {};');
+    install([1, 2, 3]);
+    // A typed limit whose change fires on the blur of the click that opens a file, a project or a run.
+    h.evaluate('debouncedFindPeaks(); debouncedUpdateAndRedraw();');
+    install([3, 2, 1]);
+    await tick(300);
+    assert.equal(h.calls.findPeaks, 0, 'the new session keeps its own peaks');
+    assert.equal(redraws, 0, 'and its own plot');
+    // On the pattern they were asked for, both still run.
+    h.evaluate('debouncedFindPeaks()');
+    await tick(300);
+    assert.equal(h.calls.findPeaks, 1);
+    h.evaluate('debouncedUpdateAndRedraw()');
+    await tick(300);
+    assert.equal(redraws, 1);
+});
+
 // ---- Peak finder ----------------------------------------------------------
 
 function finderHarness(step, centres, sigma, span = 10, presetValue = 'custom') {

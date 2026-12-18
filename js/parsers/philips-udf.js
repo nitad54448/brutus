@@ -34,10 +34,14 @@ if (isRawScan) {
                 ratio = parseFloat(parts[1]);
             }
         } else {
-            trimmedLine.split(',').forEach(part => {
-                const val = parseFloat(part.trim());
-                if (!isNaN(val)) intensity.push(val);
-            });
+            // Every value stays at its step, readable or not: the angle of a
+            // point is its index, and dropping a bad one moved every later
+            // point one step down. The loader skips and counts it. Empty
+            // tokens are no values: the comma ending a line, the closing '/'.
+            for (const part of trimmedLine.split(',')) {
+                const token = part.trim().replace(/\/$/, '').trim();
+                if (token !== '') intensity.push(parseFloat(token));
+            }
         }
     }
 

@@ -99,10 +99,16 @@
         // too: read as this format, its angles became intensities. Its first
         // values climb in equal steps inside the header's own range, which
         // the first counts of successive intensity lines do not.
+        //
+        // Equal steps as printed, or the header's step within half a step: a
+        // column rounded for print (0.025 written to two decimals: 10.00,
+        // 10.03, 10.05...) is not an exact progression, and was read as
+        // packed counts.
         const stride = lineFirst.length >= 3 ? lineFirst[1] - lineFirst[0] : 0;
-        const angleColumn = stride > 0 && lineFirst.every((v, k) =>
-            Math.abs(v - (lineFirst[0] + k * stride)) <= 1e-6 * Math.max(1, Math.abs(v)) &&
-            v >= start - step && v <= end + step);
+        const inRange = v => v >= start - step && v <= end + step;
+        const angleColumn = lineFirst.length >= 3 && lineFirst.every(inRange) && (
+            (stride > 0 && lineFirst.every((v, k) => Math.abs(v - (lineFirst[0] + k * stride)) <= 1e-6 * Math.max(1, Math.abs(v)))) ||
+            lineFirst.every((v, k) => Math.abs(v - (lineFirst[0] + k * step)) <= 0.5 * step));
         const isPacked = !angleColumn && packedLines >= limits.fullprofPackedMinLines && packedLines >= limits.fullprofPackedFraction * perLine.length;
 
         if (!countMatches && !isPacked) return null;

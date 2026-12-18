@@ -77,9 +77,13 @@ const generatePdCIF = (sol) => {
     const toAsciiSg = (t) => String(t == null ? '' : t)
         .replace(/[\u2080-\u2089]/g, d => String(d.charCodeAt(0) - 0x2080))
         .replace(/[\u2212\u2013\u2014]/g, '-')
+        // Merged class labels join their members with an identity sign.
+        .replace(/\u2261/g, '=')
         // Labels can come from a project file; a line break would end the
         // '#' comment and let the rest be read as CIF data.
-        .replace(/[\r\n]+/g, ' ');
+        .replace(/[\r\n]+/g, ' ')
+        // Whatever else is not printable ASCII: the file must stay ASCII.
+        .replace(/[^\x20-\x7e]/g, '?');
     // A CIF value in the quotes it does not contain. Apostrophes used to be
     // deleted to make single quotes safe, which would change any symbol
     // that carries one (Hall's 2' axis); with both kinds, a text field.
@@ -99,18 +103,29 @@ const generatePdCIF = (sol) => {
     // file has to. null: Test Space Group ran but no other surviving class was
     // refined to the same depth, so there is no margin -- not decisive, and
     // said so. Infinity (the only class the data do not contradict) needs no note.
+    //
+    // `aboutSymbol`: whether the verdict is about the symbol written. A group
+    // chosen afterwards in Explore can belong to another extinction class
+    // altogether; the verdict is then about the class the scan picked, and
+    // neither the file nor the status may hand it to the chosen group.
     let notDecisiveNoted = false;
-    const pushMarginNote = () => {
+    const pushMarginNote = (aboutSymbol) => {
         const noMargin = sol.sgMargin === null && !!sol.sgClass;
         if (!((typeof sol.sgMargin === 'number' && sol.sgMargin !== Infinity) || noMargin)) return;
         if (!noMargin && sol.sgMargin >= decisiveNats) {
             notes.push(`Margin over the runner-up: ${sol.sgMargin.toFixed(1)} nats (decisive).`);
         } else {
             notes.push(`NOT DECISIVE: ${sgMarginSummary(sol.sgMargin).text} ` +
-                       `(${decisiveNats.toFixed(1)} needed). Treat the symbol as one of several.`);
-            notDecisiveNoted = true;
+                       `(${decisiveNats.toFixed(1)} needed).` + (aboutSymbol ? ' Treat the symbol as one of several.' : ''));
+            if (aboutSymbol) notDecisiveNoted = true;
         }
     };
+    // The written group is the one Test Space Group added this cell under:
+    // the same setting, or (projects that predate the setting id) the same
+    // Hall symbol.
+    const chosenIsTested = !!chosenSg && (
+        (!!chosenSg.setting_id && chosenSg.setting_id === sol.sgSettingId) ||
+        (!!chosenSg.hall && chosenSg.hall === sol.sgHall));
 
     if (!mcRan) {
         notes.push('No space group analysis was run for this cell, so the symmetry');
@@ -124,8 +139,16 @@ const generatePdCIF = (sol) => {
                    (chosenSg.source ? ` (${toAsciiSg(chosenSg.source)}).` : '.'));
         const others = chosenAll.filter(g => g !== chosenSg);
         if (others.length) notes.push(`Also held for this solution: ${others.map(g => toAsciiSg(g.label)).join('; ')}.`);
-        if (sol.sgClass) notes.push(`Test Space Group: extinction class ${toAsciiSg(sol.sgClass)}.`);
-        pushMarginNote();
+        if (sol.sgClass) {
+            if (chosenIsTested) {
+                notes.push(`Test Space Group: extinction class ${toAsciiSg(sol.sgClass)}.`);
+            } else {
+                notes.push(`Test Space Group added this cell under extinction class ${toAsciiSg(sol.sgClass)}` +
+                           (sol.sgMembers && sol.sgMembers.length ? ` (${toAsciiSg(sol.sgMembers[0])})` : '') + '.');
+                notes.push('The group above was chosen separately; the verdict below is about that class, not about it.');
+            }
+        }
+        pushMarginNote(chosenIsTested);
     } else {
         if (sol.sgMembers && sol.sgMembers.length > 0) {
             const parts = String(sol.sgMembers[0]).split(' (');
@@ -142,7 +165,7 @@ const generatePdCIF = (sol) => {
                              sol.sgMembers.map(toAsciiSg).join(', ')
                            : ''));
         }
-        pushMarginNote();
+        pushMarginNote(true);
         if (!sgName) {
             notes.push('Only an extinction class was determined, not a single space');
             notes.push('group, so the symmetry tags are left undetermined.');
@@ -190,7 +213,9 @@ const generatePdCIF = (sol) => {
     const int = fullExperimentalData.intensity;
     for (let i = 0; i < tth.length; i++) {
         if (tth[i] >= tMin && tth[i] <= tMax) {
-            cif += `${tth[i].toFixed(5)} ${int[i]}\n`;
+            // Six decimals, as the loader keeps and the other exports write:
+            // five moved a 0.0131303-degree grid off its steps.
+            cif += `${tth[i].toFixed(6)} ${int[i]}\n`;
         }
     }
 

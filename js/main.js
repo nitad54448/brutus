@@ -16,9 +16,11 @@ handleWavelengthPresetChange({ onLoad: true });
 loadSpaceGroupData();
 checkWebGPUCapabilities();
 // Closing or reloading the tab would discard a run in progress, its
-// solutions, or hand-edited peaks: ask the browser to confirm first.
+// solutions, hand-edited peaks, or the run History (which outlives Unload and
+// pattern loads, so it can be all that is left): ask the browser to confirm first.
 window.addEventListener('beforeunload', (e) => {
-    if (isIndexing || solutions.length || peaksManuallyEdited) {
+    if (isIndexing || solutions.length || peaksManuallyEdited ||
+        (typeof workspaceHistory !== 'undefined' && workspaceHistory.length)) {
         e.preventDefault();
         e.returnValue = '';   // what Chrome before 119 and some WebViews still need to ask
     }
