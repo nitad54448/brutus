@@ -480,7 +480,7 @@ comparison.
 ## Workspace and projects
 
 The title bar holds **About** (shown in the right panel), **⇄ Panels**,
-the **File** and **Solution** menus, **Report**, **Index** and a Dark switch.
+the **File** and **Solution** menus, **Report**, **Index** and a sun and moon switch for the light or dark theme.
 **File** contains pattern loading, pattern export, project saving/loading and
 unloading. **Solution** acts on the solution open in the Solutions tab and is
 disabled without one: **Refine** (Monte-Carlo; it reports each restart and can be

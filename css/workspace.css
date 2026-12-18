@@ -57,7 +57,7 @@ input, select, textarea, button { font-family: inherit; }
 .sol-badge.sg.sg-tied { color: #8b5d16; }
 .sol-badge.alt { color: #7d5796; }
 
-/* ---- Header (brand, buttons, menus, Report, primary action, dark switch) ---- */
+/* ---- Header (brand, buttons, menus, Report, primary action, theme switch) ---- */
 .workspace-header { display: flex; align-items: center; min-height: 40px; gap: 12px; padding: 0 16px; background: var(--chrome); border-bottom: 1px solid var(--header-rule); color: var(--text-medium); flex-shrink: 0; box-shadow: 0 1px 2px #0002; }
 .workspace-brand { color: var(--text-light); font-size: 16px; font-weight: 650; margin-right: 4px; }
 .workspace-header button, .workspace-header summary { font: inherit; padding: 5px 10px; cursor: pointer; border: 1px solid var(--border-color); border-radius: 4px; }
@@ -79,13 +79,20 @@ input, select, textarea, button { font-family: inherit; }
 .workspace-header .fit-btn:hover:not(:disabled) { background: var(--primary-accent-hover); border-color: var(--primary-accent-hover); }
 .workspace-header .fit-btn:disabled { opacity: .5; cursor: default; }
 [data-theme="dark"] .workspace-header .fit-btn { color: #172431; }
-.theme-switch { display: flex; align-items: center; gap: 8px; margin: 0; color: var(--text-medium); cursor: pointer; }
+.theme-switch { display: flex; align-items: center; margin: 0; color: var(--text-medium); cursor: pointer; }
 .theme-switch input { position: absolute; opacity: 0; width: 1px; height: 1px; }
-.theme-switch .track { position: relative; width: 30px; height: 16px; border-radius: 8px; background: var(--border-color); transition: background .15s; }
-.theme-switch .track i { position: absolute; top: 2px; left: 2px; width: 12px; height: 12px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px #0004; transition: left .15s; }
-.theme-switch input:checked + .track { background: var(--primary-accent); }
-.theme-switch input:checked + .track i { left: 16px; }
+/* A sun and a moon in one pill; the knob sits behind the theme in use. */
+.theme-switch .track { position: relative; width: 48px; height: 24px; box-sizing: border-box; border-radius: 12px; background: var(--medium-bg); border: 1px solid var(--input-border, var(--border-color)); }
+.theme-switch .track i { position: absolute; top: 2px; left: 2px; width: 18px; height: 18px; border-radius: 50%; background: var(--primary-accent); transition: left .15s; }
+.theme-switch input:checked + .track i { left: 26px; }
+.theme-switch .track svg { position: absolute; top: 4px; width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; color: var(--text-dark); transition: color .15s; }
+.theme-switch .track .sun { left: 4px; }
+.theme-switch .track .moon { left: 28px; }
+.theme-switch input:not(:checked) + .track .sun, .theme-switch input:checked + .track .moon { color: #fff; }
+[data-theme="dark"] .theme-switch input:checked + .track .moon { color: #172431; }
+.theme-switch:hover .track { border-color: var(--primary-accent); }
 .theme-switch input:focus-visible + .track { outline: 2px solid var(--primary-accent); outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) { .theme-switch .track i, .theme-switch .track svg { transition: none; } }
 
 /* ---- Index / Stop, and the indexing lock ---- */
 .workspace-header .fit-btn.is-stop { background: #c0392b; border-color: #c0392b; color: #fff; }
@@ -215,7 +222,6 @@ body.is-indexing #xrd-chart { cursor: progress; }
 .control-input, .control-select, dialog input, dialog select, .ptools .axis-select { border-color: var(--input-border); }
 input[type="range"].custom-slider { border: 1px solid var(--input-border); box-sizing: border-box; }
 input[type="range"].custom-slider:focus-visible { outline: 2px solid var(--primary-accent); outline-offset: 2px; }
-.theme-switch .track { background: var(--input-border); }
 #workspace-log li[data-type="error"] { color: var(--error-ink); }
 .sol-badge.mc { color: var(--badge-mc); }
 [data-theme="dark"] .sol-badge.sg { color: #7fd0a0; }
