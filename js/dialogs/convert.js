@@ -16,6 +16,13 @@ const convertState = { sol: null, from: null, mode: 'sub', rows: [], picked: -1,
 const CONVERT_SYSTEMS = { cubic: ['cubic'], tetragonal: ['tetragonal'], hexagonal: ['hexagonal', 'trigonal'],
     orthorhombic: ['orthorhombic'], monoclinic: ['monoclinic'], triclinic: ['triclinic'] };
 const CENTRING_MULTIPLICITY = { P: 1, A: 2, B: 2, C: 2, I: 2, F: 4, R: 3 };
+// Each filter's pending re-run (see convertFilterRerun), kept apart so that one
+// filter never cancels the other's.
+const convertFilterTimers = { from: null, to: null };
+const convertClearFilterTimers = () => {
+    clearTimeout(convertFilterTimers.from); clearTimeout(convertFilterTimers.to);
+    convertFilterTimers.from = convertFilterTimers.to = null;
+};
 
 const convertFlat = m => [m[0][0], m[0][1], m[0][2], m[1][0], m[1][1], m[1][2], m[2][0], m[2][1], m[2][2]];
 
@@ -77,6 +84,25 @@ const convertCompatible = () => {
     const system = convertState.sol.system, allowed = CONVERT_SYSTEMS[system] || [];
     return manualSG.entries.filter(e => allowed.includes(e.group.crystal_system) && sgSettingAxesMatch(e.setting, system));
 };
+// The "from" group the dialog opens on: the solution's own when it is offered.
+// When it is not (written for other axes than this cell's), that is said, not
+// silently replaced by the first group of the list. With no group of its own,
+// an R cell opens on an R setting: the first entry is a primitive hexagonal
+// group, and converting an R lattice "from P3" relates the wrong lattice.
+const convertDefaultFrom = (sol, compatible) => {
+    let keep = defaultSimSetting(sol) || null, note = '';
+    if (keep && !compatible.some(e => e.setting.setting_id === keep)) {
+        const own = manualSG.entries.find(e => e.setting.setting_id === keep);
+        note = ` The solution's space group${own ? ` (${own.label})` : ''} is written for other axes than this cell's, ` +
+               `so it is not offered: choose the setting the cell is expressed in.`;
+        keep = null;
+    }
+    if (!keep && sol.lattice === 'R') {
+        const r = compatible.find(e => convertLatticeFor('hexagonal', e) === 'R');
+        if (r) keep = r.setting.setting_id;
+    }
+    return { keep, note };
+};
 
 function openConvertDialog() {
     if (isIndexing) return;
@@ -84,12 +110,14 @@ function openConvertDialog() {
     if (!sol) { showStatus('Select a solution first.'); return; }
     if (!spaceGroupData || !manualSG.entries.length) { showStatus('The space-group database is not loaded.', 'error'); return; }
     Object.assign(convertState, { sol, mode: 'sub', rows: [], picked: -1, token: convertState.token + 1 });
-    const keep = defaultSimSetting(sol);
+    const compatible = convertCompatible();
+    const { keep, note } = convertDefaultFrom(sol, compatible);
+    convertClearFilterTimers();
     convertEl('convert-from-filter').value = ''; convertEl('convert-to-filter').value = '';
-    convertFillPicker(convertEl('convert-from'), convertCompatible(), '', keep);
+    convertFillPicker(convertEl('convert-from'), compatible, '', keep);
     convertFillPicker(convertEl('convert-to'), manualSG.entries, '', null);
     convertEl('convert-intro').textContent = `Cell ${convertCellText(convertCell(sol))}. Choose the space group this cell is expressed in; ` +
-        `its axes are taken as those of the chosen setting.`;
+        `its axes are taken as those of the chosen setting.` + note;
     convertSetMode('sub');
     convertDlg.showModal();
 }
@@ -114,6 +142,9 @@ function convertRender() {
     convertEl('convert-apply').disabled = convertState.picked < 0 || convertState.naming;
 }
 async function convertRun() {
+    // Whatever called this reads the pickers as they are now, which includes
+    // a filter's change still waiting to re-run.
+    convertClearFilterTimers();
     const token = ++convertState.token;
     convertState.rows = []; convertState.picked = -1; convertState.naming = false;
     convertEl('convert-apply').disabled = true; convertRender();
@@ -121,9 +152,22 @@ async function convertRun() {
     convertState.from = from;
     const status = convertEl('convert-status');
     if (!from) { status.textContent = 'Choose the current space group.'; return; }
-    const cell = convertCell(convertState.sol), fromOps = convertSettingOps(from.setting);
-    if (convertState.mode === 'sub') await convertSubgroups(token, from, fromOps, cell);
-    else await convertOther(token, from, fromOps, cell);
+    // A failure anywhere below used to escape as an unhandled rejection: the
+    // status kept saying "Naming subgroup 3 of 8..." and, with naming still
+    // set, Add as solution stayed disabled until another group was chosen.
+    // The rows found so far stay listed, unnamed ones as such.
+    try {
+        const cell = convertCell(convertState.sol), fromOps = convertSettingOps(from.setting);
+        if (convertState.mode === 'sub') await convertSubgroups(token, from, fromOps, cell);
+        else await convertOther(token, from, fromOps, cell);
+    } catch (err) {
+        console.error('Convert failed:', err);
+        if (token !== convertState.token) return;
+        if (convertState.naming) { convertState.naming = false; convertMerge(); }
+        convertRender();
+        status.textContent = `The search stopped on an error (${(err && err.message) || err})` +
+            (convertState.rows.length ? '; the rows found so far are listed.' : '.');
+    }
 }
 const convertYield = () => new Promise(r => setTimeout(r, 0));
 
@@ -326,15 +370,28 @@ function convertApply() {
 
 convertEl('convert-from').addEventListener('change', convertRun);
 convertEl('convert-to').addEventListener('change', convertRun);
+// The filters narrow a list; they re-run the search only when that changes
+// the chosen group (the chosen one is always kept in the list), and only once
+// typing pauses. Every keystroke in the "from" filter used to restart the
+// subgroup naming, which runs for seconds, so typing a name never let it end.
+// Nothing runs once the dialog is closed.
+const convertFilterRerun = (which, select, before, when) => {
+    if (select.value === before) return;   // nothing changed: a re-run already pending still stands
+    clearTimeout(convertFilterTimers[which]);
+    convertFilterTimers[which] = setTimeout(() => {
+        convertFilterTimers[which] = null;
+        if (convertDlg.open && when()) convertRun();
+    }, 350);
+};
 convertEl('convert-from-filter').addEventListener('input', () => {
-    convertFillPicker(convertEl('convert-from'), convertCompatible(), convertEl('convert-from-filter').value, convertEl('convert-from').value);
-    convertRun();
+    const select = convertEl('convert-from'), before = select.value;
+    convertFillPicker(select, convertCompatible(), convertEl('convert-from-filter').value, before);
+    convertFilterRerun('from', select, before, () => true);
 });
-let convertToTimer = null;
 convertEl('convert-to-filter').addEventListener('input', () => {
-    convertFillPicker(convertEl('convert-to'), manualSG.entries, convertEl('convert-to-filter').value, convertEl('convert-to').value);
-    clearTimeout(convertToTimer);
-    convertToTimer = setTimeout(() => { if (convertState.mode === 'other') convertRun(); }, 350);
+    const select = convertEl('convert-to'), before = select.value;
+    convertFillPicker(select, manualSG.entries, convertEl('convert-to-filter').value, before);
+    convertFilterRerun('to', select, before, () => convertState.mode === 'other');
 });
 document.querySelectorAll('[data-convert-mode]').forEach(b => b.addEventListener('click', () => convertSetMode(b.dataset.convertMode)));
 convertEl('convert-results').addEventListener('click', e => {
@@ -343,4 +400,4 @@ convertEl('convert-results').addEventListener('click', e => {
 });
 convertEl('convert-apply').addEventListener('click', convertApply);
 convertEl('convert-cancel').addEventListener('click', () => { convertState.token++; convertDlg.close(); });
-convertDlg.addEventListener('close', () => { convertState.token++; });
+convertDlg.addEventListener('close', () => { convertState.token++; convertClearFilterTimers(); });

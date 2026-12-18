@@ -32,7 +32,17 @@ if (displayedSolutions.length === 0) {
 
 const tthMinVal = parseFloat(ui.tthMinSlider.value);
 const tthMaxVal = parseFloat(ui.tthMaxSlider.value);
-const reportPeaks = pickedPeaks.filter(p => p.tth >= tthMinVal && p.tth <= tthMaxVal);
+// The peak list, its fingerprint, the wavelength and the 2-theta error are
+// read ONCE, here, before the report first yields to the browser (to paint
+// "Generating..."): the peak table stays editable meanwhile, and a list read
+// again later could differ from the one the table and the analysis below were
+// built from -- the Ka2 parents of the table are indices into it. Copies, so
+// that a flag toggled in place (Ka2 "real") cannot reach the report either.
+const peaksAtStart = pickedPeaks.map(p => ({ ...p }));
+const peakListPrintAtStart = typeof peakListFingerprint === 'function' ? peakListFingerprint() : null;
+const lambdaAtStart = getWavelength();
+const tthErrorAtStart = getTthError();
+const reportPeaks = peaksAtStart.filter(p => p.tth >= tthMinVal && p.tth <= tthMaxVal);
 
 if (reportPeaks.length === 0) {
      showStatus("No peaks selected in the current 2-theta range for the report.", 'info');
@@ -52,8 +62,8 @@ if (spaceGroupData) {
                     sol,
                     reportPeaks,
                     spaceGroupData,
-                    getWavelength(),
-                    getTthError(),
+                    lambdaAtStart,
+                    tthErrorAtStart,
                     tthMaxVal,
                     getImpurityPeaks(),
                     tthMinVal
@@ -104,11 +114,11 @@ try {
     const margin = 15;
     let yPos = 20;
     const pdfWidth = doc.internal.pageSize.getWidth();
-    const lambda = getWavelength();
+    const lambda = lambdaAtStart;
     const _activeKa2Preset = (typeof getActiveKa2Preset === 'function') ? getActiveKa2Preset() : null;
     const lambdaKa1 = _activeKa2Preset ? _activeKa2Preset.ka1 : null;
     const lambdaKa2 = _activeKa2Preset ? _activeKa2Preset.ka2 : null;
-    const tthError = getTthError();
+    const tthError = tthErrorAtStart;
         
     const FONT = {
         TITLE: 'helvetica',
@@ -203,6 +213,14 @@ try {
     try {
         xrdChart.$selectedPeakTth = undefined;
         xrdChart.$snapTth = undefined;
+        // A hover left on the plot (the mouse was over it when the report was
+        // asked for from the keyboard or the menu) would print its tooltip and
+        // the dashed cursor line into the figure. The next pointer move
+        // brings the hover back, so it is not restored.
+        if (typeof xrdChart.setActiveElements === 'function') xrdChart.setActiveElements([]);
+        if (xrdChart.tooltip && typeof xrdChart.tooltip.setActiveElements === 'function') {
+            xrdChart.tooltip.setActiveElements([], { x: 0, y: 0 });
+        }
         ds[0].borderColor = '#111827';
         ds[0].pointBackgroundColor = '#111827';
         ds[0].borderWidth = 1.4;
@@ -280,9 +298,9 @@ try {
     const presetText = ui.wavelengthPreset.options[ui.wavelengthPreset.selectedIndex].text;
     const currentParameters = {
         radiation: presetText,
-        wavelength: getWavelength(),
+        wavelength: lambdaAtStart,
         maxVolume: getMaxVolume(),
-        tthError: getTthError(),
+        tthError: tthErrorAtStart,
         impurityPeaks: getImpurityPeaks(),
         refineZero: !!ui.refineZeroCheckbox.checked,
         ka2Stripped: getActiveKa2Preset() ? !!ui.stripKa2Checkbox.checked : null,
@@ -336,12 +354,12 @@ try {
         if (runParameters.ka2Stripped !== undefined && runParameters.ka2Stripped !== currentParameters.ka2Stripped) {
             changedSinceRun.push(`Ka2 stripping (now ${currentParameters.ka2Stripped == null ? 'not applicable' : currentParameters.ka2Stripped ? 'on' : 'off'})`);
         }
-        if (Number.isFinite(runParameters.peaksPicked) && runParameters.peaksPicked !== pickedPeaks.length) changedSinceRun.push(`peak list (${runParameters.peaksPicked} peaks then, ${pickedPeaks.length} now)`);
+        if (Number.isFinite(runParameters.peaksPicked) && runParameters.peaksPicked !== peaksAtStart.length) changedSinceRun.push(`peak list (${runParameters.peaksPicked} peaks then, ${peaksAtStart.length} now)`);
         // The same count is not the same list: a moved, replaced or re-flagged
         // peak shows only in the fingerprint (js/peaks/peak-table.js). Runs
         // recorded before it was kept have none, and are not second-guessed.
-        else if (typeof runParameters.peakList === 'string' && typeof peakListFingerprint === 'function' &&
-                 runParameters.peakList !== peakListFingerprint()) changedSinceRun.push('peak list (positions or Ka2 flags edited)');
+        else if (typeof runParameters.peakList === 'string' && peakListPrintAtStart !== null &&
+                 runParameters.peakList !== peakListPrintAtStart) changedSinceRun.push('peak list (positions or Ka2 flags edited)');
     }
     // The GPU search settings the last run used (captured when it started),
     // on rows of their own. They used to be printed only in the summary line.
@@ -585,8 +603,8 @@ try {
         } else if (marg === Infinity) {
             wrap('Margin: the only class the data do not contradict.', margin + 5, SIZE.BODY);
         } else if (marg === -Infinity || marg === null) {
-            // null: no other class was refined as far as this one (Refine top
-            // too small), so no margin exists. Said, not left out: a missing
+            // null: no other surviving class was refined to the same depth
+            // (Refine top too small, say), so no margin exists. Said, not left out: a missing
             // line here read as if the class had been determined.
             doc.setTextColor(150, 60, 0);
             wrap(`NOT DECISIVE: ${sgMarginSummary(marg).text}.`, margin + 5, SIZE.BODY);
@@ -600,7 +618,12 @@ try {
                 bits.push(`${ev.clean}/${ev.informative} forbidden lines clean`);
             }
             if (Number.isFinite(ev.hardViolations)) {
-                bits.push(`${ev.hardViolations} hard violation(s)` +
+                // After the impurity allowance, the count that ranked the class;
+                // cells added before it was kept fall back to the raw count.
+                const hardEff = Number.isFinite(ev.hardAfterAllowance) ? ev.hardAfterAllowance : ev.hardViolations;
+                const covered = ev.hardViolations - hardEff;
+                bits.push(`${hardEff} hard violation(s)` +
+                          (covered > 0 ? ` (${covered} more within the impurity allowance)` : '') +
                           (ev.softViolations ? ` (+${ev.softViolations} soft)` : ''));
             }
             if (Number.isFinite(ev.unindexed)) bits.push(`${ev.unindexed} unindexed peak(s)`);
@@ -1141,8 +1164,8 @@ try {
         corrected_tth_obs.forEach((corr_peak) => {
              let bestMatchHkl = null; let minDiff = Infinity;
 
-             if (corr_peak.ka2Suspect && corr_peak.ka2ParentIdx != null && pickedPeaks[corr_peak.ka2ParentIdx]) {
-                 const parentPeak = pickedPeaks[corr_peak.ka2ParentIdx];
+             if (corr_peak.ka2Suspect && corr_peak.ka2ParentIdx != null && peaksAtStart[corr_peak.ka2ParentIdx]) {
+                 const parentPeak = peaksAtStart[corr_peak.ka2ParentIdx];
                  // The parent is a Ka1 line: find its reflection where the fit put it.
                  const parentTthCorr = peakTthAtWavelength(parentPeak, lambda) - zeroCorr;
                  

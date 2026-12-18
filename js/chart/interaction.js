@@ -115,12 +115,14 @@ if (resizer.style) resizer.style.touchAction = 'none';
 resizer.addEventListener('pointerdown', (e) => {
     if (e.button !== undefined && e.button !== 0) return;   // primary button, pen tip or finger
     e.preventDefault();
-    // The cursor in force before the drag (a run's 'wait', a report's) comes
-    // back after it; it used to be forced to 'default'.
-    const previousCursor = document.body.style.cursor;
     document.body.style.cursor = 'col-resize';
     try { if (typeof resizer.setPointerCapture === 'function') resizer.setPointerCapture(e.pointerId); } catch (_) {}
+    let ended = false;
     const moveHandler = (moveEvent) => {
+        // No button held any more: the release was lost (outside the window,
+        // or the capture was taken away). End the drag rather than let the
+        // divider follow a pointer that is not dragging it.
+        if (moveEvent.buttons === 0) { upHandler(); return; }
         // Clamp to [PANEL_MIN, PANEL_MAX] and also keep the results area from
         // being squeezed below a usable width. The old code enforced neither
         // the CSS max nor a hard min consistent with the stylesheet.
@@ -129,15 +131,26 @@ resizer.addEventListener('pointerdown', (e) => {
         const width = Math.max(PANEL_MIN, Math.min(document.body.classList.contains('panels-swapped') ? window.innerWidth - moveEvent.clientX : moveEvent.clientX, upper));
         leftPanel.style.width = `${width}px`;
     };
+    // The cursor goes back to what the page's state calls for NOW: 'wait'
+    // while a run or a report is in progress, 'default' otherwise. Putting
+    // back the one found at pointerdown left 'wait' on an idle page when the
+    // run or report ended during the drag (their own reset came first and
+    // was overwritten). Idempotent: the capture is also released, and
+    // 'lostpointercapture' fired, after every ordinary pointerup.
     const upHandler = () => {
-        document.body.style.cursor = previousCursor;
+        if (ended) return;
+        ended = true;
+        const busy = isIndexing || (typeof pdfReportBusy !== 'undefined' && pdfReportBusy);
+        document.body.style.cursor = busy ? 'wait' : 'default';
         resizer.removeEventListener('pointermove', moveHandler);
         resizer.removeEventListener('pointerup', upHandler);
         resizer.removeEventListener('pointercancel', upHandler);
+        resizer.removeEventListener('lostpointercapture', upHandler);
     };
     resizer.addEventListener('pointermove', moveHandler);
     resizer.addEventListener('pointerup', upHandler);
     resizer.addEventListener('pointercancel', upHandler);
+    resizer.addEventListener('lostpointercapture', upHandler);
 });
 // Back to the whole selected range: right-click on the plot, or the Reset view
 // button of the tool strip (a right-click is not discoverable, and a touch

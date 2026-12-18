@@ -493,7 +493,7 @@ if (webgpuSystems.length > 0) {
         q_max,
         d_min,
     });
-    runPool.reset();
+    // No reset() after it: each worker's 'init' handler rebuilds its ledger.
 }
 
 // CPU (fallback only: cubic / tetragonal / hexagonal without WebGPU)
@@ -1058,9 +1058,11 @@ const _tSgStart = performance.now();
 
 // What the run itself used (lastRunParameters, taken when its search started),
 // not what the controls say now. The controls are locked during a run, but a
-// GPU device loss unchecks the GPU-only systems BEFORE this runs, and the
-// explanation then named the wrong systems. The controls are only a fallback
-// for a run that ended before its parameters were recorded.
+// GPU device loss unchecks the GPU-only systems (disableGpuOnlySystems, in the
+// engine's onDeviceLost, js/gpu/gpu-setup.js) before it stops the run and so
+// before this finalization, and the explanation then named the wrong
+// systems. The controls are only a fallback for a run that ended before its
+// parameters were recorded.
 const runParam = (key, read) => (lastRunParameters && Number.isFinite(lastRunParameters[key])) ? lastRunParameters[key] : read();
 const tthMinVal = runParam('tthMin', () => parseFloat(ui.tthMinSlider.value));
 const tthMaxVal = runParam('tthMax', () => parseFloat(ui.tthMaxSlider.value));
@@ -1068,8 +1070,13 @@ const runWavelength = runParam('wavelength', getWavelength);
 const runTthError = runParam('tthError', getTthError);
 const runImpurityPeaks = runParam('impurityPeaks', getImpurityPeaks);
 const runMaxVolume = runParam('maxVolume', getMaxVolume);
+// Not the systems the run decided at the outset not to search: GPU-only ones
+// without a GPU (mode null) and ones with too few peaks. Listed, they read as
+// searched and found empty. A system the run set out to search and did not
+// reach (a device loss, a Stop) is still one of its settings, and stays.
+const runSkippedSystem = (s) => s.mode === null || /^skipped\b/.test(s.note || '');
 const runSystems = lastSystemSearchStats.length
-    ? lastSystemSearchStats.map(s => s.system)
+    ? lastSystemSearchStats.filter(s => !runSkippedSystem(s)).map(s => s.system)
     : Array.from(ui.systemCheckboxes).filter(cb => cb.checked).map(cb => cb.value);
 // Ka2 suspects stay in for the absence analysis (see below), but the search
 // left them out: the explanation of an empty run counts the peaks it searched.

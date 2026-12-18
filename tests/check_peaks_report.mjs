@@ -255,6 +255,52 @@ test('a typed wavelength that would un-strip asks once; Cancel restores the Ka1 
     assert.match(h.statuses.at(-1), /kept/);
 });
 
+test('an answer given after another pattern was opened changes nothing; any answer redraws the file panel', async () => {
+    const h = radiationHarness();
+    let answer, panel = 0;
+    h.context.renderFileMeta = () => { panel++; };
+    h.context.showNotice = (title, message) => { h.calls.notices.push(message); return new Promise(resolve => { answer = resolve; }); };
+    h.ui.stripKa2Checkbox.checked = true;
+    await h.ui.stripKa2Checkbox.emit('change');
+    // A project is opened while the question is open: new pattern, controls reset by the load.
+    h.evaluate(`fullExperimentalData = { tth: [10, 11, 12], intensity: [1, 2, 3] }; workingExperimentalData = fullExperimentalData;
+        pickedPeaks = [{ tth: 11, d: 8, q: 0.01, height: 2 }];`);
+    h.ui.stripKa2Checkbox.checked = false;
+    h.ui.wavelength.value = '0.71073';
+    answer(true);
+    await tick();
+    assert.equal(h.calls.findPeaks, 0, 'the new pattern is not re-detected');
+    assert.equal(h.evaluate('workingExperimentalData === fullExperimentalData'), true, 'nor stripped');
+    assert.equal(h.ui.wavelength.value, '0.71073');
+    assert.equal(h.ui.stripKa2Checkbox.checked, false);
+    // The question is closed for good: the next change is asked about again.
+    h.evaluate('peaksManuallyEdited = true;');
+    h.ui.stripKa2Checkbox.checked = true;
+    await h.ui.stripKa2Checkbox.emit('change');
+    assert.equal(h.calls.notices.length, 2);
+    answer(false);
+    await tick();
+    assert.equal(h.ui.stripKa2Checkbox.checked, false, 'Cancel unticks it');
+    assert.equal(panel, 1, 'the file panel is drawn again after the answer');
+});
+
+test('Cancel on a preset change puts back the preset shown when the list was pressed, not the one it was focused on', async () => {
+    const h = radiationHarness();
+    h.evaluate('peaksManuallyEdited = false;');
+    h.ui.stripKa2Checkbox.checked = true;
+    h.ui.stripKa2Checkbox.emit('change');          // stripped, Cu
+    h.evaluate('peaksManuallyEdited = true;');
+    await h.ui.wavelengthPreset.emit('focus');     // remembered: Cu_avg
+    h.ui.wavelengthPreset.value = 'Co_avg';        // set by a project opened while the list kept focus
+    await h.ui.wavelengthPreset.emit('keydown');   // the key press that changes it
+    h.ui.wavelengthPreset.value = 'Mo_avg';
+    h.calls.answer = false;
+    await h.ui.wavelengthPreset.emit('change');
+    await tick();
+    assert.equal(h.calls.notices.length, 1);
+    assert.equal(h.ui.wavelengthPreset.value, 'Co_avg');
+});
+
 test('a hand edit cancels a re-detection still pending from a range change', async () => {
     const h = harness();
     h.load('js/peaks/peak-controls.js');
@@ -266,6 +312,38 @@ test('a hand edit cancels a re-detection still pending from a range change', asy
     h.evaluate('debouncedFindPeaks()');
     await tick(300);
     assert.equal(h.calls.findPeaks, 1, 'without an edit it still fires');
+});
+
+test('a hand edit made while a radiation redraw is pending keeps the redraw but not its re-detection', async () => {
+    const h = harness();
+    // The real 250 ms debounce, not the immediate one of the harness.
+    h.context.debounce = (fn, ms) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };
+    h.load('js/peaks/peak-controls.js');
+    h.load('js/peaks/peak-table.js');
+    let redraws = 0;
+    h.context.countRedraw = () => { redraws++; };
+    h.evaluate(`fullExperimentalData = { tth: [10, 11, 12], intensity: [1, 2, 3] }; workingExperimentalData = fullExperimentalData;
+        pickedPeaks = [{ tth: 11, d: 8, q: 0.01, height: 2 }];
+        // Stripping switched off: the working data change.
+        updateWorkingData = () => { workingExperimentalData = { tth: fullExperimentalData.tth, intensity: [2, 4, 6] }; };
+        setExperimentalTrace = () => countRedraw();`);
+    h.evaluate('debouncedUpdateAndRedraw()');
+    h.evaluate('pickedPeaks[0] = { tth: 11.5, d: 7.7, q: 0.02, height: 2 }; markPeaksEdited();');
+    await tick(300);
+    assert.equal(redraws, 1, 'the plot still follows the new data');
+    assert.equal(h.calls.findPeaks, 0, 'the edit is not replaced');
+    assert.deepEqual(h.value('pickedPeaks.map(p => p.tth)'), [11.5]);
+    assert.match(h.statuses.at(-1), /edits were kept/);
+    // Without an edit in between, the same redraw re-detects as before.
+    h.evaluate(`workingExperimentalData = fullExperimentalData; peaksManuallyEdited = false;`);
+    h.evaluate('debouncedUpdateAndRedraw()');
+    await tick(300);
+    assert.equal(h.calls.findPeaks, 1);
+    // An edit made BEFORE the request does not suppress it: the caller asked about that one.
+    h.evaluate(`workingExperimentalData = fullExperimentalData; markPeaksEdited();`);
+    h.evaluate('debouncedUpdateAndRedraw()');
+    await tick(300);
+    assert.equal(h.calls.findPeaks, 2);
 });
 
 // ---- Peak finder ----------------------------------------------------------
@@ -298,6 +376,17 @@ test('fine-step data keep two resolved reflections that the lab-sized merge wind
     const found = h.value('pickedPeaks.map(p => p.tth)');
     assert.equal(found.length, 4, JSON.stringify(found));
     assert.ok(Math.abs(found[1] - 40) < 0.004 && Math.abs(found[2] - 40.035) < 0.004, JSON.stringify(found));
+});
+
+test('with the prominence filter off, fine-step data keep the lab-sized merge window', () => {
+    // The same pattern as above at prominence 0: nothing else separates a resolved
+    // line from a maximum a few channels off a real one, so the window stays wide.
+    const h = finderHarness(0.004, [[38, 800], [40, 1000], [40.035, 700], [42, 600]], 0.006);
+    h.ui.peakProminenceSlider.value = '0';
+    h.evaluate('findPeaks()');
+    const found = h.value('pickedPeaks.map(p => p.tth)');
+    assert.equal(found.length, 3, JSON.stringify(found));
+    assert.ok(Math.abs(found[1] - 40) < 0.004, 'the stronger of the two is kept: ' + JSON.stringify(found));
 });
 
 test('lab-step data merge exactly as before (two maxima 0.05 deg apart stay one peak)', () => {
@@ -353,6 +442,37 @@ test('typed 2-theta: trailing garbage, out of range and duplicates are refused w
     assert.equal(h.value('peaksManuallyEdited'), true);
 });
 
+test('a close pair kept on purpose can still be corrected, but not pushed closer or onto each other', async () => {
+    const h = tableHarness();     // duplicate distance here: 0.04 deg (the 2-theta error)
+    h.evaluate(`pickedPeaks = [{ tth: 30, d: 2.98, q: 0.11, height: 90 }, { tth: 30.02, d: 2.98, q: 0.11, height: 80 }, { tth: 40, d: 2.25, q: 0.2, height: 40 }]; updatePeakTable();`);
+    // Away from its partner: applied (the old rule refused every edit of either peak).
+    await h.edit(0, '29.99');
+    assert.deepEqual(h.value('pickedPeaks.map(p => p.tth)'), [29.99, 30.02, 40]);
+    await h.edit(1, '30.025');
+    assert.deepEqual(h.value('pickedPeaks.map(p => p.tth)'), [29.99, 30.025, 40]);
+    // Toward it: refused, list unchanged.
+    let input = await h.edit(1, '30.0');
+    assert.equal(input.value, '30.0250');
+    assert.match(h.statuses.at(-1), /already listed at 29\.990/);
+    // Onto it: refused.
+    input = await h.edit(1, '29.99');
+    assert.equal(input.value, '30.0250');
+    // Into a different neighbour's duplicate distance: refused even though it moves away from its partner.
+    input = await h.edit(1, '39.98');
+    assert.equal(input.value, '30.0250');
+    assert.deepEqual(h.value('pickedPeaks.map(p => p.tth)'), [29.99, 30.025, 40]);
+    // Retyping the displayed (rounded) value of a peak is not a move toward its partner.
+    h.evaluate(`pickedPeaks = [{ tth: 30, d: 2.98, q: 0.11, height: 90 }, { tth: 30.01234, d: 2.98, q: 0.11, height: 80 }]; updatePeakTable();`);
+    await h.edit(1, '30.0123');
+    assert.deepEqual(h.value('pickedPeaks.map(p => p.tth)'), [30, 30.0123]);
+    // A peak just outside the duplicate distance moved just inside it, by less
+    // than the last digit: refused, as every entry into it is.
+    h.evaluate(`pickedPeaks = [{ tth: 30, d: 2.98, q: 0.11, height: 90 }, { tth: 30.04005, d: 2.98, q: 0.11, height: 80 }]; updatePeakTable();`);
+    input = await h.edit(1, '30.03996');
+    assert.equal(input.value, '30.0401');
+    assert.deepEqual(h.value('pickedPeaks.map(p => p.tth)'), [30, 30.04005]);
+});
+
 test('Cmd+click adds a peak, a Ctrl+drag does not, and Ctrl+right-click keeps the zoom', async () => {
     const h = tableHarness();
     h.evaluate('pickedPeaks = []; ui.snapMode.value = "off";');
@@ -367,20 +487,40 @@ test('Cmd+click adds a peak, a Ctrl+drag does not, and Ctrl+right-click keeps th
     assert.equal(h.calls.resetZoom, 1);
 });
 
-test('the panel divider follows pointer events and gives back the cursor it found', async () => {
+test('the panel divider follows pointer events and leaves the cursor the page state calls for', async () => {
     const h = harness();
     h.load('js/chart/interaction.js');
     const handle = h.document.getElementById('drag-handle');
     const panel = h.document.getElementById('controls-panel');
+    // A run in progress: 'wait' after the drag.
+    h.evaluate('isIndexing = true;');
     h.document.body.style.cursor = 'wait';
     await handle.emit('pointerdown', { button: 0, pointerId: 1 });
     assert.equal(h.document.body.style.cursor, 'col-resize');
-    await handle.emit('pointermove', { clientX: 420 });
+    await handle.emit('pointermove', { clientX: 420, buttons: 1 });
     assert.equal(panel.style.width, '420px');
+    // The run ends during the drag: its reset is overwritten by the drag cursor...
+    h.evaluate('isIndexing = false;');
     await handle.emit('pointerup', {});
-    assert.equal(h.document.body.style.cursor, 'wait');
-    await handle.emit('pointermove', { clientX: 500 });
+    // ...and the release must not put the stale 'wait' back.
+    assert.equal(h.document.body.style.cursor, 'default');
+    await handle.emit('lostpointercapture', {});   // fired after every release: harmless
+    assert.equal(h.document.body.style.cursor, 'default');
+    await handle.emit('pointermove', { clientX: 500, buttons: 1 });
     assert.equal(panel.style.width, '420px', 'no longer listening after the release');
+    // A release lost outside the window: the next move without a button ends the drag.
+    await handle.emit('pointerdown', { button: 0, pointerId: 2 });
+    await handle.emit('pointermove', { clientX: 450, buttons: 1 });
+    await handle.emit('pointermove', { clientX: 600, buttons: 0 });
+    assert.equal(panel.style.width, '450px');
+    assert.equal(h.document.body.style.cursor, 'default');
+    await handle.emit('pointermove', { clientX: 500, buttons: 1 });
+    assert.equal(panel.style.width, '450px', 'the drag ended');
+    // So does a capture taken away.
+    await handle.emit('pointerdown', { button: 0, pointerId: 3 });
+    await handle.emit('lostpointercapture', {});
+    await handle.emit('pointermove', { clientX: 480, buttons: 1 });
+    assert.equal(panel.style.width, '450px');
 });
 
 test('the d axis starts at the first measured point, not at the floored slider minimum', () => {
@@ -392,6 +532,112 @@ test('the d axis starts at the first measured point, not at the floored slider m
         ui.tthMinSlider.value = '0'; ui.tthMaxSlider.value = '2'; updatePlotRange();`);
     const lam = 1.54184;
     assert.ok(Math.abs(h.value('xrdChart.options.scales.x.max') - lam / (2 * Math.sin(0.005 * Math.PI / 360))) < 1e-6);
+});
+
+// ---- Test Space Group dialog ------------------------------------------------
+
+function sgDialogHarness(mergedCount) {
+    const h = harness();
+    let scored = 0;
+    Object.assign(h.context, {
+        spaceGroupData: {}, getTthError: () => 0.04, getImpurityPeaks: () => 0, getMaxVolume: () => 5000,
+        getSortedPeaks: (pk) => ({ q_obs: pk.map(p => p.q), original_indices: pk.map((_, i) => i), tth_obs_rad: pk.map(p => p.tth * Math.PI / 180),
+            peaks_sorted_by_q: pk, tth_max_deg: Math.max(...pk.map(p => p.tth)) }),
+        readNumberInput: () => 10, cellWithinPhysicalLimits: () => true,
+        sgExtinctionClasses: () => [{ label: 'P' }, { label: 'I' }, { label: 'F' }],
+        sgLatticeFrame: () => ({}),
+        sgObservableMerge: (classes) => classes.slice(0, mergedCount),
+        sgIntensityContext: () => ({}), sgWilsonContext: () => null,
+        sgScoreClass: () => { scored++; return { label: 'x', score: 0, nHardEff: 0, mode: 'ls' }; },
+    });
+    h.load('js/dialogs/space-group-mc.js');
+    h.evaluate(`pickedPeaks = Array.from({ length: 8 }, (_, i) => ({ tth: 20 + 5 * i, d: 1, q: 0.1 * (i + 1), height: 10 }));
+        ui.tthMinSlider.value = '10'; ui.tthMaxSlider.value = '80';
+        sgParent = { system: 'cubic', a: 5, b: 5, c: 5, alpha: 90, beta: 90, gamma: 90, volume: 125, m20: 30 };`);
+    h.scored = () => scored;
+    return h;
+}
+
+test('Test Space Group does not scan when every class predicts the same lines', async () => {
+    const h = sgDialogHarness(1);
+    await h.document.getElementById('sg-run').emit('click');
+    assert.match(h.document.getElementById('sg-msg').textContent, /Nothing to test: .*all 3 extinction classes of the cubic system predict the same lines/);
+    assert.equal(h.scored(), 0, 'no class refined');
+    assert.equal(h.value('sgRunning'), false);
+    assert.equal(h.value('sgRows.length'), 0);
+    // The violations column sorts on the count it shows: after the impurity allowance.
+    assert.ok(h.evaluate('SG_SORT.viol({ nHardEff: 0, hardViolations: 2 }) > SG_SORT.viol({ nHardEff: 1, hardViolations: 1 })'));
+    assert.equal(h.evaluate('SG_SORT.viol({ hardViolations: 2 })'), -2, 'a row without the effective count falls back to the raw one');
+});
+
+// ---- Convert dialog -----------------------------------------------------------
+
+function convertHarness() {
+    const h = harness();
+    h.document.querySelectorAll = () => [];
+    const proto = Object.getPrototypeOf(h.document.getElementById('convert-results'));
+    proto.replaceChildren = function (...children) {
+        this.children = children;
+        if (this.tagName === 'DIV' && children.every(c => c && 'value' in c && 'text' in c)) this.value = children.length ? children[0].value : '';
+    };
+    const id3 = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+    const entries = [['016_01', 'P 2 2 2'], ['019_01', 'P 21 21 21'], ['062_01', 'P n m a']].map(([id, label]) =>
+        ({ label, group: { crystal_system: 'orthorhombic', number: Number(id.slice(0, 3)) }, setting: { setting_id: id, hall: label, ops: [], centering: 'P' } }));
+    Object.assign(h.context, {
+        Option: class { constructor(text, value) { this.text = text; this.value = value; } },
+        manualSG: { entries }, sgSettingAxesMatch: () => true, spaceGroupData: { rotations: [] }, defaultSimSetting: () => '',
+        selectedSolution: { system: 'orthorhombic', a: 5, b: 6, c: 7 }, getVolumeTriclinic: () => 210,
+        primitiveTransformByCentering: { A: id3, B: id3, C: id3, I: id3, F: id3, R: id3 },
+        Subgroups: { enumerate: () => [{ kind: 't', index: 2, ops: [], B: [1, 0, 0, 0, 1, 0, 0, 0, 1], nrep: 0 }] },
+        SGConvert: { transformCell: c => ({ ...c, alpha: 90, beta: 90, gamma: 90 }), formatBasis: () => 'a,b,c', signature: () => null,
+            inv3: m => m, mul3: a => a, mulv: a => a, candidates: () => [],
+            findTransforms: () => { throw new Error('transform search broke'); } },
+    });
+    const dlg = h.document.getElementById('convert-dialog');
+    dlg.open = false;
+    dlg.showModal = () => { dlg.open = true; };
+    dlg.close = () => { dlg.open = false; dlg.emit('close'); };
+    h.load('js/dialogs/convert.js');
+    return h;
+}
+
+test('Convert: an error while naming subgroups ends the naming, says so, and leaves the rows usable', async () => {
+    const h = convertHarness();
+    h.evaluate('openConvertDialog()');
+    await tick();
+    assert.match(h.document.getElementById('convert-status').textContent, /The search stopped on an error \(transform search broke\); the rows found so far are listed\./);
+    assert.equal(h.value('convertState.naming'), false);
+    assert.equal(h.value('convertState.rows.length'), 1);
+    h.evaluate('convertState.picked = 0; convertRender();');
+    assert.equal(h.document.getElementById('convert-apply').disabled, false, 'Add as solution is usable again');
+});
+
+test('Convert: a filter re-runs the search only when the chosen group changes, once typing pauses, and never after closing', async () => {
+    const h = convertHarness();
+    h.evaluate('openConvertDialog(); var runs = 0; convertRun = () => { runs++; };');
+    await tick();
+    const type = async (id, text) => { const el = h.document.getElementById(id); el.value = text; await el.emit('input'); };
+    // "from": the chosen group is always kept in the list, so typing changes nothing to search.
+    for (const text of ['P', 'P2', 'P21']) await type('convert-from-filter', text);
+    await tick(400);
+    assert.equal(h.value('runs'), 0, 'the subgroup naming is not restarted per keystroke');
+    // "to" in subgroup mode: no search to redo.
+    h.evaluate(`convertEl('convert-to').value = ''`);
+    await type('convert-to-filter', 'Pnma');
+    await tick(400);
+    assert.equal(h.value('runs'), 0);
+    // "to" in the other mode: the change made by the first keystroke survives a second one that changes nothing.
+    h.evaluate(`convertState.mode = 'other'; convertEl('convert-to').value = ''`);
+    await type('convert-to-filter', 'P2');
+    await type('convert-to-filter', 'P21');
+    await tick(400);
+    assert.equal(h.value('runs'), 1);
+    // Closed with a re-run pending: nothing runs.
+    h.evaluate(`convertEl('convert-to').value = ''`);
+    await type('convert-to-filter', 'P');
+    h.document.getElementById('convert-dialog').close();
+    await tick(400);
+    assert.equal(h.value('runs'), 1);
 });
 
 // ---- Refine MC --------------------------------------------------------------
@@ -521,6 +767,42 @@ test('the report notices a peak list edited since the run even when the count is
     h.evaluate('pickedPeaks[1].tth = 31;');
     await h.evaluate('generatePDFReport()');
     assert.match(FakePDF.last.all(), /positions or Ka2 flags edited/);
+});
+
+test('the report describes the peak list as it was when asked for, not as edited while it was being built', async () => {
+    const sol = { system: 'cubic', a: 5.4309, volume: 160.19, m20: 25, n_20: 12, analysis: null };
+    const h = reportHarness([sol]);
+    h.evaluate(`lastRunParameters = { wavelength: 1.54184, tthError: 0.04, tthMin: 10, tthMax: 60, impurityPeaks: 0,
+        maxVolume: 2000, refineZero: false, ka2Stripped: null, peaksPicked: 2, peakList: peakListFingerprint() };`);
+    const pending = h.evaluate('generatePDFReport()');
+    // A table edit lands while the report yields to paint "Generating...".
+    h.evaluate(`pickedPeaks.push({ tth: 40, d: 2.25 }); pickedPeaks[0].tth = 21;`);
+    await pending;
+    assert.ok(!/Changed since that run/.test(FakePDF.last.all()), FakePDF.last.all().match(/Changed since[^\n]*/)?.[0]);
+});
+
+test('a hover left on the plot is not printed into the report figure', async () => {
+    const sol = { system: 'cubic', a: 5.4309, volume: 160.19, m20: 25, n_20: 12, analysis: null };
+    const h = reportHarness([sol]);
+    h.evaluate(`
+        xrdChartStub.active = [{ index: 3 }];
+        xrdChartStub.tooltip = { active: [{ index: 3 }], setActiveElements(a) { this.active = a; } };
+        xrdChartStub.setActiveElements = function (a) { this.active = a; };
+        const capture = xrdChartStub.toBase64Image;
+        xrdChartStub.toBase64Image = function () { this.hoverSeen = [this.active.length, this.tooltip.active.length]; return capture.call(this); };`);
+    await h.evaluate('generatePDFReport()');
+    assert.deepEqual(h.value('xrdChartStub.hoverSeen'), [0, 0]);
+});
+
+test('the report quotes hard violations after the impurity allowance, and an older project\'s raw count', async () => {
+    const base = { system: 'cubic', a: 5.4309, volume: 160.19, m20: 25, n_20: 12, analysis: null, sgClass: 'P---', sgMargin: 5 };
+    const evidence = { clean: 3, informative: 5, hardViolations: 2, softViolations: 1, unindexed: 0, pHat: 0.5, mode: 'mc' };
+    const h = reportHarness([{ ...base, sgEvidence: { ...evidence, hardAfterAllowance: 0 } }]);
+    await h.evaluate('generatePDFReport()');
+    assert.match(FakePDF.last.all(), /Evidence: 3\/5 forbidden lines clean, 0 hard violation\(s\) \(2 more within the impurity allowance\) \(\+1 soft\)/);
+    const old = reportHarness([{ ...base, sgEvidence: evidence }]);
+    await old.evaluate('generatePDFReport()');
+    assert.match(FakePDF.last.all(), /Evidence: 3\/5 forbidden lines clean, 2 hard violation\(s\) \(\+1 soft\)/);
 });
 
 test('a second report request while one is being generated is refused', async () => {

@@ -64,6 +64,30 @@ function workspaceJsonReviver(key, value) {
     if (key === 'sgMargin' && (value === 'Infinity' || value === '-Infinity')) return Number(value);
     return value;
 }
+// Solutions as read back from a project or a history entry, made ready for use.
+function normalizeRestoredSolutions(list) {
+    // Run tokens restart at 0 with each page load, so a token saved in a
+    // project can equal a later run's and get its cells re-analysed against
+    // that run's peaks. Restored cells belong to no run of this session.
+    for (const sol of list) delete sol._runToken;
+    for (const sol of list) if (sol.analysis) {
+        const ambiguous = sol.analysis.ambiguousHkls;
+        sol.analysis.ambiguousHkls = ambiguous instanceof Set ? ambiguous : new Set(Array.isArray(ambiguous) ? ambiguous : []);
+    }
+    // JSON writes a non-finite number as null. Leave such a value unavailable
+    // rather than letting a formatter read it as zero.
+    //
+    // NOT sgMargin: there null is a value -- Test Space Group ran and no other
+    // surviving class was refined to the same depth, so no margin can be stated
+    // (sgRowMargin) -- and deleting it dropped the "not decisive" note from the
+    // report and the pdCIF of every reopened project. Its infinite values are
+    // written as strings by workspaceJsonReplacer (every version-2 project has
+    // been), so a stored null cannot be a lost Infinity.
+    for (const sol of list) for (const key of ['sgScore','zero_correction']) {
+        if (sol[key] === null) delete sol[key];
+    }
+    return list;
+}
 function captureWorkspace() {
     // Persist the measured/fitted numbers unchanged. Rounding belongs in the
     // display, and Sets used by absence analysis need an explicit JSON form.
@@ -388,20 +412,7 @@ function applyWorkspace(data) {
         lastSystemSearchStats = data.stats.lastSystemSearchStats || [];
         lastRunTotals = data.stats.lastRunTotals || null;
     }
-    solutions = data.solutions;
-    // Run tokens restart at 0 with each page load, so a token saved in a
-    // project can equal a later run's and get its cells re-analysed against
-    // that run's peaks. Restored cells belong to no run of this session.
-    for (const sol of solutions) delete sol._runToken;
-    for (const sol of solutions) if (sol.analysis) {
-        const ambiguous = sol.analysis.ambiguousHkls;
-        sol.analysis.ambiguousHkls = ambiguous instanceof Set ? ambiguous : new Set(Array.isArray(ambiguous) ? ambiguous : []);
-    }
-    // JSON writes a non-finite number as null. Leave such a value unavailable
-    // rather than letting a formatter read it as zero.
-    for (const sol of solutions) for (const key of ['sgMargin','sgScore','zero_correction']) {
-        if (sol[key] === null) delete sol[key];
-    }
+    solutions = normalizeRestoredSolutions(data.solutions);
     displayedSolutions = listedSolutions();
     ui.peakControls.classList.toggle('hidden', !data.full.tth.length);
     ui.indexingControls.classList.toggle('hidden', !data.full.tth.length);

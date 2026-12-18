@@ -423,10 +423,14 @@ class WebGPUEngine {
     // the axes inside [minAxis, maxAxis] and the angles strictly in (0, 180).
     static cellPassesPrefilter(cell, minAxis, maxAxis) {
         if (!cell) return false;
+        // The shaders compare in f32 against f32 copies of the limits, and the
+        // cells read back are f32: compare against the same rounded limits, so
+        // a cell the shader kept at the boundary is not dropped here.
+        const lo = Math.fround(minAxis), hi = Math.fround(maxAxis);
         for (const key of ['a', 'b', 'c']) {
             if (key !== 'a' && cell[key] === undefined) continue;
             const v = cell[key];
-            if (!(v >= minAxis && v <= maxAxis)) return false;
+            if (!(v >= lo && v <= hi)) return false;
         }
         for (const key of ['alpha', 'beta', 'gamma']) {
             if (cell[key] === undefined) continue;
@@ -545,7 +549,7 @@ class WebGPUEngine {
         const pipelineKey = (baseParams && baseParams.shaderUrl && baseParams.entryPoint)
             ? `${baseParams.shaderUrl}::${baseParams.entryPoint}` : null;
         const pipeline = pipelineKey ? this._pipelineCache.get(pipelineKey) : this.pipeline;
-        if (!pipeline) throw new Error("Pipeline not created.");
+        if (!pipeline) throw new Error(`Pipeline not created${pipelineKey ? ` for ${pipelineKey}` : ''}.`);
 
         // The dispatch arithmetic below (workgroupsX, hklsPerChunk) assumes the
         // kernel's @workgroup_size is cfg.workgroupX x cfg.workgroupY. If a .wgsl

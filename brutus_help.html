@@ -593,7 +593,7 @@
                 </li>
                 <li>
                     <strong>Peak table:</strong>
-                    Lists all detected peaks. The <code>2θ Obs (°)</code> column is directly editable for fine corrections (a decimal comma is accepted). A typed value that is not an angle between 0 and 180°, or that falls within the duplicate distance of another listed peak (the one Ctrl+click uses: the 2θ error, kept between 0.02 and 0.05°), is refused and the peak stays where it was. A peak moved that far or further, onto another line, takes its height from the data there, as Ctrl+click does; a small correction keeps the detected height. Selecting a peak position will mark the peak in the chart.
+                    Lists all detected peaks. The <code>2θ Obs (°)</code> column is directly editable for fine corrections (a decimal comma is accepted). A typed value that is not an angle between 0 and 180°, or that would bring the peak within the duplicate distance of another listed peak (the one Ctrl+click uses: the 2θ error, kept between 0.02 and 0.05°), is refused and the peak stays where it was. A close pair kept on purpose (Shift+Ctrl+click) can still be corrected, as long as the edit does not bring the two closer together or onto each other. A peak moved that far or further, onto another line, takes its height from the data there, as Ctrl+click does; a small correction keeps the detected height. Selecting a peak position will mark the peak in the chart.
                     Suspected Kα<sub>2</sub> peaks (when stripping is off) are flagged with a yellow background and a ⚠ symbol.
                     Right-clicking a yellow row lets you manually confirm it as a genuine peak.
                     The Kα<sub>1</sub> parent of each flagged peak is numbered with a <code>*</code>; its <em>d</em>
@@ -1188,6 +1188,12 @@
                     As a safeguard the filter never reduces the list below three maxima; if a setting would,
                     the unfiltered list is restored instead, so an over-tight value degrades the peak list
                     rather than destroying it.
+                    <br><br>
+                    On fine-step scans (a step below 0.009&deg;), a non-zero Prominence also narrows the distance
+                    within which two maxima are merged into one peak: from the laboratory value (0.02&deg; at low
+                    angle, growing to 0.10&deg;) to three steps, so that lines the data resolve stay two peaks. At
+                    0&nbsp;% the laboratory distance applies, because nothing else then tells a resolved line from
+                    a noise maximum a few channels off a real one.
                 </li>
                 <li>
                     <strong>Position refinement:</strong>
@@ -1998,7 +2004,7 @@
             <ol>
                 <li><strong>Candidate buffer, per system.</strong> The GPU search of each system stores at most <code>Candidate buffer (×1000)</code> candidate cells (default 100, i.e. 100,000; the buffer starts empty for every system). When it fills, that system&rsquo;s search ends early and the run moves on, so a system cannot take space from another here; the Log and the status line say when a buffer filled and how much of the search was done.</li>
                 <li><strong>Acceptance.</strong> A candidate is refined on the CPU and enters the list only if its M(20) is above 2.0 (and, with the impurity allowance, if at most that many of the peaks scored are unindexed). A cell already in the list (same cell, same input data) is not added twice; the better copy is kept.</li>
-                <li><strong>Working list.</strong> When the list passes 500 entries the cells of the run in progress are cut to 400: each system present keeps its best 400/<em>n</em> cells (<em>n</em> systems present, e.g. 133 each for three), and the other places go to the best remaining cells by M(20). Cells of earlier runs are not touched until the run ends, since their M(20) was computed on other data. The Solutions tab shows at most 50 rows while the run goes on.</li>
+                <li><strong>Working list.</strong> When the run in progress has more than 500 cells in the list, they are cut to 400: each system present keeps its best 400/<em>n</em> cells (<em>n</em> systems present, e.g. 133 each for three), and the other places go to the best remaining cells by M(20). Cells of earlier runs are not touched until the run ends, since their M(20) was computed on other data. The Solutions tab shows at most 50 rows while the run goes on.</li>
                 <li><strong>Final sieve</strong> (<code>applyFinalSieve</code>, <a href="#final-sieve">described below</a>), at the end of the run, over the list including the solutions of earlier runs of the session: equivalent descriptions of one lattice are merged first, which removes most of the duplicates a system produces. Cells with no valid volume or M(20) cannot be ranked and are removed here; the closing message and the Log say how many.</li>
                 <li><strong>Final cap: 50 solutions.</strong> Each system present keeps its best 50/<em>n</em> cells (for example 16 each for three systems, 8 for six); the places a system does not fill go to the best remaining cells by M(20). The two cells of an &equiv; pair are kept together, so the list can exceed 50 by a few. The Log gives the number of solutions per system after the sieve.</li>
             </ol>
@@ -2768,7 +2774,9 @@
                     tolerance</em>. Rule sets that differ only at reflections beyond your measured range, or
                     only at lines that coincide with an allowed line inside the matching window, cannot be
                     told apart by your data and are merged into one row. Its label then names every class it
-                    absorbed, joined by &ldquo;&equiv;&rdquo;.
+                    absorbed, joined by &ldquo;&equiv;&rdquo;. When every class merges into one, there is
+                    nothing to compare and the scan does not run (as for a triclinic cell); a wider
+                    2&theta; range or a smaller 2&theta; error may separate them.
                 </li>
             </ul>
             <p>
@@ -2992,10 +3000,11 @@
             </ol>
             <p>
                 The <em>impurity peaks</em> setting is spent here too, on the <em>least</em> believable
-                unexplained peaks first: hard violations, then soft ones (Kα<sub>2</sub>, weak, ambiguous),
-                then unindexed peaks, and within each kind the weakest relative intensity first. Hard violations
-                come first because only they falsify a class: a soft violation never does, and a foreign phase
-                that merely adds an unindexable line falsifies nothing either. The previous behaviour subtracted the allowance from
+                unexplained peaks first: hard violations, then unindexed peaks, then soft violations
+                (Kα<sub>2</sub>, weak, ambiguous), and within each kind the weakest relative intensity first. Hard
+                violations come first because only they falsify a class. Unindexed peaks come next because each
+                costs more (about 1.9 nats) than any soft violation can (at most about 1.4 nats, usually 0.7), and
+                a soft violation never rules a class out. The previous behaviour subtracted the allowance from
                 the raw violation count, which let a class buy forgiveness for the strongest peak in the
                 pattern.
             </p>
@@ -3197,9 +3206,10 @@
             <p>
                 Two cases have <strong>no margin</strong>, and neither is ever called decisive. A falsified class
                 never carries one, even when no class survives and the falsified rows are all there is to compare.
-                And when no other surviving class was refined as far as the leader (with <em>Refine top</em> set to
-                1, for example), there is no comparable runner-up: the status line says that no margin can be
-                stated and suggests raising <em>Refine top</em> to compare it with others.
+                And when no other surviving class was refined to the same depth as the leader (with <em>Refine
+                top</em> set to 1, for example), there is no comparable runner-up: the status line says that no
+                margin can be stated and, when the leader is a fully refined row, suggests raising <em>Refine
+                top</em> to refine more classes.
             </p>
 
             <h5>A worked reading</h5>
@@ -3476,7 +3486,7 @@
             </ul>
             <p>
                 Two cases are called out rather than smoothed over. A margin below the 2.3-nat threshold, or no
-                margin at all (a falsified class, or one that no other class was refined as far as), prints
+                margin at all (a falsified class, or one that no other surviving class was refined to the same depth as), prints
                 as <strong>NOT DECISIVE</strong>, in warning colour, stating that the cell is refined
                 <em>under</em> the hypothesis rather than proof of it &mdash; a bold class name at the top of a
                 page is read as an answer, and when the run ended in a tie it is not one. A stage-1 row says so

@@ -68,13 +68,28 @@ class RefinementWorkerPool {
             const w = new Worker('js/workers/refinement-worker.js' + APP_VERSION_QS);
             w.activeBatches = new Set();
             w.lastActivity = this._now();
+            // Set by the worker's 'ready' message, posted once all its scripts
+            // have loaded and run (the last line of refinement-worker.js).
+            w.ready = false;
             this.workers.push(w);
             w.onmessage = e => this._onMessage(e, w);
             w.onerror = err => {
                 if (!this.workers.includes(w)) return;
-                this._crashCount++;
-                this.onFailure('Refinement worker failed; some candidates were not refined.');
-                console.error('Refinement worker failed:', err.message);
+                // An error before 'ready' is the scripts failing to load or
+                // run (version skew, a stale or truncated file, a network
+                // failure): a respawn fetches and runs the same files and fails
+                // the same way, so stop respawning for this run (init() resets
+                // the count) rather than reload them up to 3 x size times. This
+                // is the path an importScripts failure takes; the message path
+                // in _onMessage covers scripts that load but lack the refiner.
+                if (!w.ready) this._crashCount = Infinity;
+                else this._crashCount++;
+                // Between runs nothing was lost and no run is listening.
+                if (this._initialised) {
+                    this.onFailure(w.ready ? 'Refinement worker failed; some candidates were not refined.'
+                                           : 'Refinement worker could not start; candidate cells were not refined.');
+                }
+                console.error('Refinement worker failed:', err && err.message);
                 this._removeWorker(w);
             };
             // A message that cannot be deserialized never reaches onmessage. If
@@ -83,7 +98,7 @@ class RefinementWorkerPool {
             w.onmessageerror = () => {
                 if (!this.workers.includes(w)) return;
                 this._crashCount++;
-                this.onFailure('Refinement worker failed; some candidates were not refined.');
+                if (this._initialised) this.onFailure('Refinement worker failed; some candidates were not refined.');
                 console.error('Refinement worker sent a message that could not be read.');
                 this._removeWorker(w);
             };
@@ -92,6 +107,9 @@ class RefinementWorkerPool {
     }
     _onMessage(e, w) {
         const msg = e.data;
+        // Recorded whether or not a run is on: a worker spawned late in a run
+        // can report in after it ended, and is kept for the next one.
+        if (msg && msg.type === 'ready') { w.ready = true; return; }
         if (!this._initialised || !this.workers.includes(w) || !msg || !msg.type) return;
         const id = msg.batchId;
         if (id === undefined && (msg.type === 'cellError' || msg.type === 'batchError')) {

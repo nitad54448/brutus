@@ -145,7 +145,8 @@ const SG_SORT = {
     m20:    (r) => r.m20 || 0,
     score:  (r) => isFinite(r.score) ? r.score : -Infinity,
     clean:  (r) => r.nClean || 0,
-    viol:   (r) => -(r.hardViolations || 0),
+    // The count that ranks the row: after the impurity allowance, as shown.
+    viol:   (r) => -(Number.isFinite(r.nHardEff) ? r.nHardEff : (r.hardViolations || 0)),
     unidx:  (r) => -(r.unindexed || 0),
     lines:  (r) => r.nLines || 0,
     zero:   (r) => Math.abs(r.zero || 0),
@@ -430,6 +431,21 @@ sgRunBtn.addEventListener('click', () => {
     const nAbstract = classes.length;
     try { classes = sgObservableMerge(classes, frame); }
     catch (err) { sgSay('Could not merge indistinguishable classes: ' + (err.message || err), true); return; }
+    // The triclinic case again, reached the other way: every class of this
+    // system predicts the same lines here, so there is one hypothesis and
+    // nothing to compare it with. Scanned, it was reported as "the only class
+    // the data do not contradict" -- an infinite, decisive margin, carried by
+    // an added cell into the badge, the report and the pdCIF -- for a result
+    // that says only that the data cannot separate anything.
+    if (classes.length === 1) {
+        sgSay(nAbstract > 1
+            ? `Nothing to test: in this 2θ range and at this 2θ error, all ${nAbstract} extinction classes ` +
+              `of the ${parent.system} system predict the same lines for this cell, so the pattern cannot ` +
+              `tell them apart. A wider 2θ range or a smaller 2θ error may separate them.`
+            : `Nothing to test: the ${parent.system} system offers a single extinction class here, so there ` +
+              `is nothing to compare it with.`, false);
+        return;
+    }
 
     const ictx = sgIntensityContext(inp.state.peaks_sorted_by_q);
     // Wilson scale from the peak heights, built once from the unfiltered
@@ -504,10 +520,14 @@ sgRunBtn.addEventListener('click', () => {
         const tier = info.tier.length ? info.tier : [best];
         const lead = tier[0] || best;
         const tied = tier.filter(r => Math.abs(lead.score - r.score) < SG_DECISIVE_NATS);
-        const cmpTxt = info.restricted
-            ? ` Compared among the ${info.nCompared} fully refined class(es);` +
-              ` stage-1 rows are least-squares only and are not directly comparable.`
-            : '';
+        // Usually the leader is a fully refined (Monte-Carlo) row, but a stage-1
+        // row can outscore every refined one; say which depth was compared.
+        const cmpTxt = !info.restricted ? ''
+            : info.mode === 'mc'
+                ? ` Compared among the ${info.nCompared} fully refined class(es);` +
+                  ` stage-1 rows are least-squares only and are not directly comparable.`
+                : ` Compared among the ${info.nCompared} class(es) refined by least squares only (stage 1);` +
+                  ` the fully refined rows are not directly comparable with them.`;
         const capTxt = (lead.cleanCapped)
             ? ` The leader's absence evidence is at the saturation ceiling` +
               ` (${(SG_CLEAN_CAP_MULT * SG_DECISIVE_NATS).toFixed(0)} nats), so its lead rests on` +
@@ -527,11 +547,15 @@ sgRunBtn.addEventListener('click', () => {
         // used to print as "ahead of the runner-up by Infinity nats (1.1e+13:1)",
         // and null when that single member is only the one class refined this
         // far (other classes survive at stage 1, e.g. with Refine top = 1).
-        const marginTxt = isFinite(margin)
+        // Number.isFinite, not isFinite: the global one coerces null to 0 and
+        // printed the no-margin case as "ahead of the runner-up by" a crash.
+        const marginTxt = Number.isFinite(margin)
             ? `ahead of the runner-up by ${margin.toFixed(1)} nats ` +
               `(${Math.exp(Math.min(30, margin)).toPrecision(2)}:1)`
             : margin === null
-                ? `the only class refined this far, so no margin can be stated (raise "Refine top" to compare it with others)`
+                ? (info.mode === 'mc'
+                    ? `no other surviving class was refined to the same depth, so no margin can be stated (raise "Refine top classes" to refine more of them)`
+                    : `no other surviving class was refined to the same depth, so no margin can be stated`)
                 : `the only class the data do not contradict`;
         return `Best: ${lead.label} - ${marginTxt}, ` +
                `${lead.nClean}/${lead.nInformative} forbidden lines clean, ` +
@@ -680,6 +704,9 @@ sgAddBtn.addEventListener('click', () => {
         wilson: !!(row.stats && row.stats.cleanP && row.stats.cleanP.length),
         clean: row.nClean, informative: row.nInformative,
         hardViolations: row.hardViolations, softViolations: (row.violations || 0) - (row.hardViolations || 0),
+        // The hard count left after the impurity allowance: the one that
+        // ranks and falsifies. hardViolations above is the raw count.
+        hardAfterAllowance: Number.isFinite(row.nHardEff) ? row.nHardEff : row.hardViolations,
         unindexed: row.unindexed, pHat: row.pHat, mode: row.mode
     };
 
@@ -699,6 +726,13 @@ sgAddBtn.addEventListener('click', () => {
     const margSummary = sgMarginSummary(marg);
     const margTxt = marg === Infinity ? ''
         : ` - ${margSummary.decisive ? '' : 'NOT decisive: '}${margSummary.text}`;
+    // The count after the impurity allowance, as in the table: the raw count
+    // called a surviving class "1 hard violation(s)" when the allowance had
+    // covered that line.
+    const hardRaw = row.hardViolations || 0;
+    const hardEff = Number.isFinite(child.sgEvidence.hardAfterAllowance) ? child.sgEvidence.hardAfterAllowance : hardRaw;
+    const hardTxt = `${hardEff} hard violation(s)` +
+        (hardRaw > hardEff ? ` (${hardRaw - hardEff} more within the impurity allowance)` : '');
     showStatus(`Added cell refined under ${row.label} (${selectedMember.symbol}): ` +
-               `M20 ${sgFmt(row.m20, 2)}, ${row.hardViolations} hard violation(s)${margTxt}.`, 'success', 8000);
+               `M20 ${sgFmt(row.m20, 2)}, ${hardTxt}${margTxt}.`, 'success', 8000);
 });

@@ -136,30 +136,34 @@ function sgViolationEps(v, epsBase) {
 // relative intensity). The old code subtracted it from the raw violation total,
 // which let a class buy forgiveness for the strongest peak in the pattern.
 //
-// UNINDEXED PEAKS ARE SPENT ON LAST. Sorting purely by relative intensity meant
-// the allowance was almost always consumed by weak leftovers before it ever
-// reached a violation, because a hard violation is by definition not weak. A
-// user who sees three foreign lines and sets the allowance to 3 expects those
-// lines forgiven; instead the budget went to three faint unindexed peaks and
-// every class stayed falsified. A foreign phase contributes a peak the cell
-// cannot index OR a peak on a forbidden line, and only the second kind
-// falsifies, so the second kind is where the budget has to be able to go.
-// Within each kind the weakest still goes first, so the strongest peak in the
-// pattern is still the last thing anyone can buy.
+// THE ORDER IS HARD VIOLATIONS, THEN UNINDEXED PEAKS, THEN SOFT VIOLATIONS --
+// each kind ranked by what forgiving one is worth to the score.
 //
-// HARD VIOLATIONS BEFORE SOFT ONES, for the same reason. A soft violation (Ka2,
-// weak, ambiguous) never falsifies, and it is weak by definition, so ordering
-// all violations by intensity spent the budget on those first: one hard line
-// beside two weak ones stayed falsifying at an allowance of 1 or 2, while the
-// note told the user to raise the allowance.
+// A hard violation falsifies the class outright, so it comes first. Sorting
+// everything purely by relative intensity meant the allowance was almost always
+// consumed by weak leftovers before it ever reached one, because a hard
+// violation is by definition not weak: a user who sees three foreign lines and
+// sets the allowance to 3 expects those lines forgiven, and instead every class
+// stayed falsified while the note told them to raise the allowance.
+//
+// An unindexed peak comes next: each costs log(SG_EPS.unindexed), about -1.9
+// nats, more than any soft violation can (log of 0.25 to 0.5 against a
+// detectability of at most one: -1.4 nats at worst, usually -0.7). A soft
+// violation (Ka2, weak, ambiguous) never falsifies, so spending a unit on it
+// while an unindexed peak is still charged buys less than the unit is worth.
+//
+// Within each kind the weakest goes first, so the strongest peak in the pattern
+// is still the last thing anyone can buy. An entry with no height (rel null)
+// counts as full height.
 function sgApplyImpurityAllowance(stats, allowance) {
     const n = Math.max(0, Math.floor(allowance || 0));
     if (!n) return { violations: stats.violations, nUnindexed: stats.unindexed };
 
     const items = [];
     stats.violations.forEach((v, i) => items.push({ kind: (v.ka2 || v.weak || v.ambiguous) ? 'soft' : 'hard', idx: i, rel: v.rel ?? 1 }));
-    stats.unindexedRel.forEach((r, i) => items.push({ kind: 'unidx', idx: i, rel: r ?? 1 }));
-    const rank = (it) => (it.kind === 'hard' ? 0 : it.kind === 'soft' ? 1 : 2);
+    const nUnidx = Math.max(0, stats.unindexed || 0), unidxRel = stats.unindexedRel || [];
+    for (let i = 0; i < nUnidx; i++) items.push({ kind: 'unidx', idx: i, rel: unidxRel[i] ?? 1 });
+    const rank = (it) => (it.kind === 'hard' ? 0 : it.kind === 'unidx' ? 1 : 2);
     items.sort((a, b) => (rank(a) - rank(b)) || (a.rel - b.rel));
 
     const dropViol = new Set();
@@ -169,7 +173,7 @@ function sgApplyImpurityAllowance(stats, allowance) {
     }
     return {
         violations: stats.violations.filter((_, i) => !dropViol.has(i)),
-        nUnindexed: stats.unindexed - dropUnidx,
+        nUnindexed: nUnidx - dropUnidx,
     };
 }
 function sgScoreFromStats(stats, pHat, opts) {
@@ -759,8 +763,8 @@ function sgMargin(ranked) {
 //   any other row      negative: how far it trails the best of the others
 //   only row in tier   Infinity, as sgMargin(); null when the tier was cut to
 //                      the leader's refinement depth (see sgMarginInfo)
-//   outside the tier   -Infinity: falsified, or refined less deeply than the
-//                      leader, so no margin can be stated for it
+//   outside the tier   -Infinity: falsified, or not refined to the same depth
+//                      as the leader, so no margin can be stated for it
 //
 // A FALSIFIED ROW NEVER HAS A MARGIN, even when nothing survives and the
 // falsified rows therefore make up the tier. Measured among themselves, the
@@ -778,8 +782,10 @@ function sgRowMargin(ranked, row) {
 function sgMarginSummary(margin) {
     const decisive = typeof margin === 'number' && margin >= SG_DECISIVE_NATS;
     if (margin === Infinity) return { decisive, text: 'the only class the data do not contradict' };
-    if (margin === -Infinity) return { decisive, text: 'ruled out by the data, or not refined as far as the leading class, so it has no margin' };
-    if (margin === null) return { decisive, text: 'no other class was refined as far as this one, so no margin can be stated' };
+    // Worded for either direction: the leader of the comparable tier is usually a
+    // fully refined row, but it can be a stage-1 row that outscored every refined one.
+    if (margin === -Infinity) return { decisive, text: 'ruled out by the data, or not refined to the same depth as the leading class, so it has no margin' };
+    if (margin === null) return { decisive, text: 'no other surviving class was refined to the same depth, so no margin can be stated' };
     if (!Number.isFinite(margin)) return { decisive, text: 'no margin recorded' };
     if (margin < 0) return { decisive, text: `${(-margin).toFixed(1)} nats behind the leading class` };
     return { decisive, text: `${decisive ? '' : 'only '}${margin.toFixed(1)} nats ahead of the runner-up` };

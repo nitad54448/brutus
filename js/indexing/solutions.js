@@ -74,7 +74,17 @@ if (!isDuplicate) {
     solutions.push(newSolution);
 
     // Max Limit Pruning
-    if (solutions.length > MAX_SOLUTIONS_BEFORE_PRUNING) {
+    //
+    // Counted on the cells of THIS run, the only ones pruneRunReservoir()
+    // cuts. Counted on the whole list, as it was, a list already holding a
+    // hundred or more cells of earlier runs stayed above the limit after
+    // every cut, so every later cell re-sorted the whole list and pruned
+    // again -- one full sort per cell for the rest of the run -- and the
+    // run's own reservoir shrank to whatever the earlier cells left of it.
+    // The cheap length test comes first: under the limit nothing is counted.
+    const isThisRun = (s) => !!s && s._runToken === runToken;
+    if (solutions.length > MAX_SOLUTIONS_BEFORE_PRUNING &&
+        solutions.reduce((n, s) => n + (isThisRun(s) ? 1 : 0), 0) > MAX_SOLUTIONS_BEFORE_PRUNING) {
         // Always sort by quality (M20) before cutting
         // A missing or non-finite m20 makes this comparator return NaN,
         // which leaves the array in an arbitrary order -- and this sort

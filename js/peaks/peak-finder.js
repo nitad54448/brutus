@@ -257,6 +257,10 @@ return mad * 1.4826;
         ? (parseFloat(ui.peakProminenceSlider.value) || 0) / 100
         : 0;
     let survivingMaxima = localMaxIndices;
+    // Whether the filter actually ruled on the maxima (it is off at 0 %, and
+    // stands down when it would leave fewer than three). The fine-step merge
+    // window below relies on it.
+    let prominenceFiltered = false;
     if (promFrac > 0 && localMaxIndices.length > 1) {
         // Bound the walk: beyond a few hundred channels the search is only
         // finding the far side of the pattern, and an unbounded walk makes
@@ -284,6 +288,7 @@ return mad * 1.4826;
         // should degrade the peak list, not silently destroy it and leave
         // the user with an unexplained "find at least 3 peaks" error.
         if (survivingMaxima.length < 3) survivingMaxima = localMaxIndices;
+        else prominenceFiltered = true;
     }
 
     const candidates = survivingMaxima.filter(idx => tth[idx] >= minTth && tth[idx] <= maxTth && backgroundCorrected[idx] >= adaptiveThreshold)
@@ -404,7 +409,13 @@ if (denominator < -1e-10) {
         // steps, so a numerical duplicate lies within a few steps: below the
         // fine-step limit the window is also held to that. At a step of
         // 0.009 deg or more nothing changes.
-        if (step > 0 && step < FINE_STEP) mt = Math.min(mt, STEP_MULTIPLE * step);
+        //
+        // ONLY BEHIND THE PROMINENCE FILTER. It is what tells a resolved
+        // reflection from a noise or ringing maximum a few channels off a
+        // real one; with the filter off (0 %) or standing down, the lab-sized
+        // window is the only thing that folds those back into their peak, and
+        // narrowing it turned each into a peak of its own.
+        if (prominenceFiltered && step > 0 && step < FINE_STEP) mt = Math.min(mt, STEP_MULTIPLE * step);
         return mt;
     };
 

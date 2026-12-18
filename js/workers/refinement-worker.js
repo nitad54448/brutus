@@ -3,6 +3,8 @@
 // Each refinement worker is a stateless-ish CPU refinement engine.
 //
 // Lifecycle:
+//   0. Once its scripts have loaded, the worker posts { type: 'ready' } (last
+//      line of this file); the pool tells a failure to load from a crash by it.
 //   1. Main thread sends { type: 'init', ... } once at the start of indexing.
 //      This passes the constants that don't change per-cell: wavelength, peak data,
 //      tolerances, baseParams. We store them on the worker's closure state.
@@ -396,3 +398,9 @@ self.onunhandledrejection = (evt) => {
         if (evt && typeof evt.preventDefault === 'function') evt.preventDefault();
     }
 };
+
+// Every script above loaded and ran: tell the pool (js/indexing/worker-pool.js).
+// Until this arrives, an error from this worker means its scripts could not be
+// loaded, which a respawn would only repeat; after it, an error is this
+// worker's own.
+self.postMessage({ type: 'ready' });

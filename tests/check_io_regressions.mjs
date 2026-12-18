@@ -149,6 +149,37 @@ test('pdCIF export quotes a value by the quote it lacks and gives the volume its
     assert.match(await h.downloaded().text(), /_cell_volume\s+125\.000\n/);
 });
 
+test('pdCIF: a status line that says "the file records that" is true whichever way the group was chosen', async () => {
+    const h = harness();
+    h.load('js/data/export.js');
+    h.load('js/crystallography/sg-score.js');
+    h.load('js/report/pdcif-export.js');
+    const generate = h.call('generatePdCIF');
+    const chosen = { symbol: 'P 21/c', number: 14, hall: '-P 2ybc', label: 'P 1 21/c 1', setting_id: 'x' };
+    const cases = [
+        // [description, solution extras, note expected in the file, status expected]
+        ['chosen group, MC not decisive', { spaceGroups: [chosen], simSG: 'x', sgClass: 'P 1 21/c 1', sgMargin: 1.0 }, /# NOT DECISIVE: only 1\.0 nats ahead/, /NOT decisive/],
+        ['chosen group, MC with no margin', { spaceGroups: [chosen], simSG: 'x', sgClass: 'P 1 21/c 1', sgMargin: null }, /# NOT DECISIVE: no other surviving class/, /NOT decisive/],
+        ['chosen group, MC decisive', { spaceGroups: [chosen], simSG: 'x', sgClass: 'P 1 21/c 1', sgMargin: 5 }, /# Margin over the runner-up: 5\.0 nats \(decisive\)/, null],
+        ['chosen group, MC sole survivor', { spaceGroups: [chosen], simSG: 'x', sgClass: 'P 1 21/c 1', sgMargin: Infinity }, null, null],
+        ['chosen group, no MC', { spaceGroups: [chosen], simSG: 'x' }, null, null],
+        ['MC class only, falsified', { sgClass: 'P 1 21/c 1', sgMembers: ['P2_1/c (14)'], sgMargin: -Infinity }, /# NOT DECISIVE: ruled out/, /NOT decisive/],
+        ['MC class only, no margin', { sgClass: 'P 1 21/c 1', sgMembers: ['P2_1/c (14)'], sgMargin: null }, /# NOT DECISIVE: no other surviving class/, /NOT decisive/],
+    ];
+    for (const [what, extra, note, status] of cases) {
+        h.statuses.length = 0;
+        generate({ a: 5, b: 6, c: 7, beta: 100, volume: 200, system: 'monoclinic', ...extra });
+        const text = await h.downloaded().text();
+        const notDecisive = /NOT DECISIVE/.test(text);
+        if (note) assert.match(text, note, what); else assert.ok(!notDecisive && !/Margin over/.test(text), what);
+        const said = h.statuses.map(s => s.message).join(' | ');
+        if (status) {
+            assert.match(said, status, what);
+            assert.ok(notDecisive, `${what}: the status says the file records it, so the file must`);
+        } else assert.ok(!/NOT decisive/.test(said), what);
+    }
+});
+
 test('Ka2 stripping keeps patterns recorded in small units', () => {
     const h = harness();
     h.load('js/data/kalpha2-strip.js');

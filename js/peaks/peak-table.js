@@ -71,10 +71,13 @@ const restorePeakTableFocus = (rowIndex) => setTimeout(() => {
 }, 0);
 // Every hand edit of the list goes through here: it marks the list as curated
 // and drops a re-detection still pending from a range or wavelength change,
-// which would otherwise fire within its 250 ms and replace the edit.
+// which would otherwise fire within its 250 ms and replace the edit; a redraw
+// still pending from a radiation change keeps its plot update but skips its
+// re-detection (notePeakHandEdit, js/peaks/peak-controls.js).
 const markPeaksEdited = () => {
     peaksManuallyEdited = true;
-    if (typeof cancelPendingFindPeaks === 'function') cancelPendingFindPeaks();
+    if (typeof notePeakHandEdit === 'function') notePeakHandEdit();
+    else if (typeof cancelPendingFindPeaks === 'function') cancelPendingFindPeaks();
 };
 // The peak list as indexing sees it -- positions and Ka2 exclusions -- in one
 // string. Kept with the last run (lastRunParameters.peakList, run.js) so the
@@ -109,8 +112,23 @@ ui.peakListBody.addEventListener('change', (e) => {
         }
         // The duplicate rule of Ctrl+click: a typed position on top of another
         // peak would send one line to indexing twice.
+        //
+        // Judged against where the peak WAS. A close pair kept on purpose
+        // (Shift+Ctrl+click) could otherwise never be corrected at all, not
+        // even moved apart; now an edit is refused when it brings the peak
+        // inside the duplicate distance of a neighbour it was not already
+        // inside of, or closer to one it was. A move closer by less than the
+        // table's last digit is the displayed value being rounded, not a move.
+        // Two peaks at one position (within that digit) are always refused.
         const tooClose = peakTooCloseDeg();
-        const near = pickedPeaks.findIndex((p, i) => i !== index && Math.abs(p.tth - tth) < tooClose);
+        const DISPLAY_STEP = 1e-4;
+        const near = pickedPeaks.findIndex((p, i) => {
+            if (i === index) return false;
+            const dNew = Math.abs(p.tth - tth);
+            if (dNew >= tooClose) return false;
+            const dOld = Math.abs(p.tth - old.tth);
+            return dOld >= tooClose || dNew < DISPLAY_STEP || dNew < dOld - DISPLAY_STEP;
+        });
         if (near !== -1) {
             refuse(`A peak is already listed at ${pickedPeaks[near].tth.toFixed(3)}°: the edit was not applied. ` +
                    'Delete one of the two, or Shift+Ctrl+click on the plot to add a close one regardless.');

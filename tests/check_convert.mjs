@@ -34,8 +34,9 @@ vm.runInContext(read('js/convert/sg_convert.js'), context);
         pick('const convertClassify', 'const convertCellText') +
         pick('const convertCompatible', 'function openConvertDialog') +
         pick('function convertLatticeFor', 'function convertApply') +
-        '\nvar convertState = { sol: null }, manualSG = { entries: [] };' +
+        '\nvar convertState = { sol: null }, manualSG = { entries: [] }, defaultSimSetting = sol => sol.ownSetting || \'\';' +
         '\nglobalThis.__compatible = (sol, entries) => { convertState.sol = sol; manualSG.entries = entries; return convertCompatible(); };' +
+        '\nglobalThis.__defaultFrom = (sol, entries) => { convertState.sol = sol; manualSG.entries = entries; return convertDefaultFrom(sol, convertCompatible()); };' +
         '\nglobalThis.__latticeFor = convertLatticeFor; globalThis.__classify = convertClassify;', context);
 }
 const SG = context.SGConvert, Subgroups = context.Subgroups, reduceBasis = context.__reduce;
@@ -177,4 +178,23 @@ test('the "from" picker offers only settings in the axes this program produces',
     assert.ok(hex.some(s => s.setting_id === '166_01'), 'R-3m in hexagonal axes is offered');
     assert.ok(!hex.some(s => s.hall.includes('3*')), 'no rhombohedral-axes setting is offered');
     assert.equal(offered('orthorhombic').length, entries.filter(e => e.group.crystal_system === 'orthorhombic').length);
+});
+
+test('Convert opens on the solution\'s own group, says when it cannot, and puts an R cell on an R setting', () => {
+    const from = sol => { const r = context.__defaultFrom(sol, entries.map(e => ({ ...e, label: e.setting.setting_id }))); return { keep: r.keep, note: r.note }; };
+    // Its own group, offered: kept, nothing said.
+    assert.deepEqual(from({ system: 'hexagonal', ownSetting: '166_01' }), { keep: '166_01', note: '' });
+    // Its own group in rhombohedral axes, which this cell is not written in: said, not swapped silently.
+    const rhombo = from({ system: 'hexagonal', lattice: 'R', ownSetting: '166_02' });
+    assert.match(rhombo.note, /\(166_02\) is written for other axes than this cell's/);
+    // ...and, being an R cell, it opens on an R setting in hexagonal axes rather than on P3.
+    assert.equal(rhombo.keep, '146_01');
+    // An R cell with no group of its own: an R setting too.
+    assert.deepEqual(from({ system: 'hexagonal', lattice: 'R' }), { keep: '146_01', note: '' });
+    // A primitive hexagonal cell with none: the list's own default (no choice made here).
+    assert.deepEqual(from({ system: 'hexagonal' }), { keep: null, note: '' });
+    // A c-unique monoclinic group for a b-unique cell: said.
+    const mono = from({ system: 'monoclinic', ownSetting: entries.find(e => e.group.crystal_system === 'monoclinic' && e.setting.hall.trim() === '-P 2').setting.setting_id });
+    assert.equal(mono.keep, null);
+    assert.match(mono.note, /is not offered/);
 });

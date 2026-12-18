@@ -335,16 +335,32 @@ const handleWavelengthPresetChange = (opts = {}) => {
 // that a radiation change keeps hand edits; now the user is asked first.
 // `proceed` runs at once (synchronously) when nothing hand-made would be lost;
 // on Cancel `revert` must put the control back exactly as it was.
+//
+// The answer is acted on only if the same pattern is still loaded: a file or
+// project opened, or the pattern unloaded, while the question was open has
+// already reset these controls, and applying either branch then would strip
+// or re-detect the NEW pattern, or put back controls of the old one. Every
+// load, project open and unload assigns a new fullExperimentalData object.
+//
+// The file information panel ("Radiation used") was drawn by the control's own
+// 'change' listener while the question was open, from the state the answer
+// then changes; it is drawn again once the answer is applied.
 let peakRedetectAsking = false;
 const confirmPeakRedetect = (reason, proceed, revert) => {
     if (peakRedetectAsking) return;   // one question at a time (a blur 'change' while it is open)
     if (!peaksManuallyEdited || !pickedPeaks.length || typeof showNotice !== 'function') { proceed(); return; }
     peakRedetectAsking = true;
+    const pattern = fullExperimentalData;
     showNotice('Re-detect the peaks?',
         `${reason} The peaks have to be detected again, which replaces your hand-edited peak list. ` +
         'Save the project first if you want to keep it.',
         { confirmLabel: 'Re-detect', cancelLabel: 'Keep my peaks' })
-        .then(ok => { peakRedetectAsking = false; if (ok) proceed(); else revert(); });
+        .then(ok => {
+            peakRedetectAsking = false;
+            if (fullExperimentalData !== pattern) return;
+            if (ok) proceed(); else revert();
+            if (typeof renderFileMeta === 'function') renderFileMeta();
+        });
 };
 // True while the plotted data are Ka2-stripped: switching stripping off then
 // changes them (debouncedUpdateAndRedraw sees the same thing as dataChanged).
@@ -406,9 +422,14 @@ const handleWavelengthValueChange = () => {
 };
 // event listeners
 // The preset a change replaces, so that Cancel can put it back: read when the
-// list takes focus (mouse and keyboard alike) and after every applied change.
+// list takes focus, and again at every pointer press and key press on it (both
+// come before the value they change), and after every applied change. Focus
+// alone was not enough: the list keeps focus after a question closes, and a
+// project or file opened meanwhile sets the preset without a new focus, so
+// Cancel put back the preset of the previous pattern.
 let presetBeforeChange = ui.wavelengthPreset.value;
-ui.wavelengthPreset.addEventListener('focus', () => { if (!peakRedetectAsking) presetBeforeChange = ui.wavelengthPreset.value; });
+const notePresetBeforeChange = () => { if (!peakRedetectAsking) presetBeforeChange = ui.wavelengthPreset.value; };
+for (const type of ['focus', 'pointerdown', 'keydown']) ui.wavelengthPreset.addEventListener(type, notePresetBeforeChange);
 ui.wavelengthPreset.addEventListener('change', () => {
     const apply = () => { presetBeforeChange = ui.wavelengthPreset.value; handleWavelengthPresetChange(); };
     // Every preset change switches stripping off; on stripped data that

@@ -103,12 +103,38 @@ test('the in-run reservoir prune keeps cells of earlier runs', () => {
         old: solutions.filter(s => s._runToken === 4).length,
         current: solutions.filter(s => s._runToken === 5).length,
         worstKept: Math.min(...solutions.filter(s => s._runToken === 5).map(s => s.m20))})`);
-    // 498 current cells push the list to 501: the current run is cut to 400,
-    // the 3 earlier cells stay; then 12 more arrive.
+    // The 501st current cell triggers the cut: the current run goes to 400,
+    // the 3 earlier cells stay; then 9 more arrive.
     assert.equal(state.old, 3);
-    assert.equal(state.current, 412);
-    assert.equal(state.total, 415);
+    assert.equal(state.current, 409);
+    assert.equal(state.total, 412);
     assert.ok(state.worstKept > 10, 'the prune drops the current run\'s weakest cells first');
+});
+
+test('many cells of earlier runs neither shrink this run\'s reservoir nor make every cell re-sort the list', () => {
+    const {run} = harness();
+    run(`indexingRunToken = 5;
+        solutions = Array.from({length: 150}, (_, i) => ({...${JSON.stringify(cubic(9, 3))}, a: 20 + i * 0.01, b: 20 + i * 0.01,
+            c: 20 + i * 0.01, volume: (20 + i * 0.01) ** 3, _runToken: 4, _fitContext: 'old'}));
+        globalThis.__add = (n, from) => { for (let i = from; i < from + n; i++) {
+            const a = 3 + i * 0.01;
+            handleNewSolution({system:'cubic', a, b:a, c:a, alpha:90, beta:90, gamma:90, volume:a ** 3, m20:10 + i}, 5, 'new');
+        } };
+        __add(450, 0);`);
+    // 600 in the list, 450 of them this run's: under the limit, nothing cut,
+    // and the list is still in arrival order (no prune has sorted it).
+    let state = run(`({total: solutions.length, current: solutions.filter(s => s._runToken === 5).length,
+        arrival: solutions.slice(150).every((s, i) => s.m20 === 10 + i)})`);
+    assert.equal(state.total, 600);
+    assert.equal(state.current, 450);
+    assert.equal(state.arrival, true);
+    run('__add(51, 450);');
+    state = run(`({old: solutions.filter(s => s._runToken === 4).length, current: solutions.filter(s => s._runToken === 5).length,
+        worstKept: Math.min(...solutions.filter(s => s._runToken === 5).map(s => s.m20))})`);
+    // The 501st cell of this run cuts it to 400; the 150 earlier cells stay.
+    assert.equal(state.old, 150);
+    assert.equal(state.current, 400);
+    assert.equal(state.worstKept, 10 + 101);
 });
 
 test('the final sieve counts and reports the cells it removes as invalid', () => {
@@ -145,6 +171,15 @@ test('finalizeIndexing explains an empty run with the run\'s own parameters, not
     assert.equal(ctx.nPeaks, 17);
     assert.deepEqual([...ctx.systems], ['cubic', 'triclinic']);
     assert.equal(run('isIndexing'), false);
+    // Systems the run decided at the outset not to search are not listed as its systems:
+    // GPU-only without a GPU (mode null), too few peaks. One it did not reach stays.
+    run(`isIndexing = true; lastSystemSearchStats = [
+            {system:'cubic', label:'cubic', mode:'CPU', taskIndex:0, total:null, done:0, truncated:null, note:''},
+            {system:'triclinic', label:'triclinic', mode:null, taskIndex:-1, total:null, done:0, truncated:null, note:'skipped (GPU required)'},
+            {system:'monoclinic', label:'monoclinic', mode:'GPU', taskIndex:-1, total:null, done:0, truncated:null, note:'skipped (needs 8 peaks)'},
+            {system:'orthorhombic', label:'orthorhombic', mode:'GPU', taskIndex:-1, total:null, done:0, truncated:null, note:''}];
+        finalizeIndexing(false, 3);`);
+    assert.deepEqual([...run('explainedWith').systems], ['cubic', 'orthorhombic']);
     // Without recorded parameters (a run that failed before recording them)
     // the controls are the fallback.
     run(`isIndexing = true; lastRunParameters = null; lastSystemSearchStats = []; finalizeIndexing(false, 3);`);
@@ -185,6 +220,46 @@ test('refinement pool: an init failure stops respawns, an unreadable message fre
     assert.equal(workers.length, before);
 });
 
+test('refinement pool: a worker that fails before it is ready stops respawns; one that fails after is replaced', () => {
+    const {run, workers} = harness();
+    const failures = [];
+    const RefinementWorkerPool = run('RefinementWorkerPool');
+    const pool = new RefinementWorkerPool(2, () => {}, (m) => failures.push(m));
+    pool.init({baseParams:{peaks:[1, 2, 3]}});
+    const [w0, w1] = pool.workers;
+    // w1 loaded its scripts; w0's importScripts failed (an error event, no message).
+    pool._onMessage({data:{type:'ready'}}, w1);
+    w0.onerror({message:'NetworkError: failed to load'});
+    assert.equal(pool.workers.length, 1);
+    assert.match(failures.at(-1), /could not start/);
+    pool.refineBatch([{a:1}]);
+    assert.equal(workers.length, 2, 'no respawn: the same files would fail again');
+    // Next run: the count starts again (w1, still busy with the batch above, is
+    // replaced too), and a crash after 'ready' is replaced.
+    pool.release();
+    pool.init({baseParams:{peaks:[4]}});
+    assert.equal(pool.workers.length, 2, 'the next run tops the pool up again');
+    const [w2, w3] = pool.workers;
+    pool._onMessage({data:{type:'ready'}}, w2);
+    pool._onMessage({data:{type:'ready'}}, w3);
+    w2.onerror({message:'out of memory'});
+    assert.match(failures.at(-1), /some candidates were not refined/);
+    const spawned = workers.length;
+    pool.refineBatch([{a:1}]);
+    assert.equal(workers.length, spawned + 1, 'a worker that crashed after starting is replaced');
+    // 'ready' arriving between runs is still recorded; an idle worker dying then reports to no run.
+    pool.release();
+    const idle = pool.workers.find(w => !w.activeBatches.size);
+    assert.ok(idle, 'an idle worker is kept for the next run');
+    idle.ready = false;
+    pool._onMessage({data:{type:'ready'}}, idle);
+    assert.equal(idle.ready, true);
+    const before = failures.length;
+    idle.onerror({message:'gone'});
+    assert.equal(failures.length, before);
+    assert.ok(!pool.workers.includes(idle));
+});
+
 test('a CPU search whose message cannot be read settles instead of hanging the run', async () => {
     const {run, workers} = harness();
     run(`webGPUSupportsCompute = false; setupWorker();
@@ -213,6 +288,12 @@ test('GPU pre-filter checks every field a system has', () => {
     assert.equal(ok({a:5, b:6, c:7, alpha:80, beta:100, gamma:180, system:'triclinic'}), false);
     assert.equal(ok({a:NaN, system:'cubic'}), false);
     assert.equal(ok(null), false);
+    // The shader compares in f32: a cell it kept at a limit that f32 rounds up
+    // (50.2 -> 50.2000007...) is kept here too, and one past it is not.
+    const at = (a, max) => run('WebGPUEngine').cellPassesPrefilter({a, system:'cubic'}, 2, max);
+    assert.ok(Math.fround(50.2) > 50.2);
+    assert.equal(at(Math.fround(50.2), 50.2), true);
+    assert.equal(at(50.21, 50.2), false);
 });
 
 // A device just capable enough for loadShader / createPipeline and the

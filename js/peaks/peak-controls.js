@@ -29,9 +29,19 @@ const debouncedFindPeaks = (...args) => {
     pendingFindPeaks = setTimeout(() => { pendingFindPeaks = null; findPeaks(...args); }, 250);
 };
 const cancelPendingFindPeaks = () => { clearTimeout(pendingFindPeaks); pendingFindPeaks = null; };
-const debouncedUpdateAndRedraw = debounce(() => {
+// Hand edits of the peak list, counted (markPeaksEdited, js/peaks/peak-table.js),
+// so that the redraw below can tell an edit made while it was pending.
+let peakHandEdits = 0;
+const notePeakHandEdit = () => { peakHandEdits++; cancelPendingFindPeaks(); };
+let peakHandEditsAtRedrawRequest = 0;
+const runUpdateAndRedraw = debounce(() => {
     if (isIndexing) return;
     if (!fullExperimentalData || !fullExperimentalData.tth.length) return;
+    // A hand edit made within the 250 ms this redraw waited. The data and the
+    // plot still follow the new radiation (the controls already show it), but
+    // the re-detection that ends the redraw would replace that edit without a
+    // word -- the user was asked, if at all, before they made it.
+    const editedMeanwhile = peakHandEdits !== peakHandEditsAtRedrawRequest;
     // Raw (unstripped) data before AND after means only the wavelength moved.
     const unchanged = workingExperimentalData === fullExperimentalData;
     updateWorkingData();
@@ -52,8 +62,13 @@ const debouncedUpdateAndRedraw = debounce(() => {
     // the callers have already re-derived d / q and the Ka2 flags for the new wavelength.
     // When the data DID change (stripping switched off) the callers asked
     // before discarding a hand-edited list (confirmPeakRedetect, wavelength.js).
-    if (dataChanged || !peaksManuallyEdited) {
+    if (!editedMeanwhile && (dataChanged || !peaksManuallyEdited)) {
         findPeaks();
+    } else if (dataChanged) {
+        updateAllMarkers();
+        showStatus('The plotted data changed while you were editing the peaks: your edits were kept. ' +
+                   'Move a peak-finding slider to re-detect on the new data (this will discard manual peak edits).',
+                   'info', 9000);
     } else {
         updateAllMarkers();
         showStatus('Wavelength changed. The background window is set in Q, so it is now stale — ' +
@@ -61,6 +76,12 @@ const debouncedUpdateAndRedraw = debounce(() => {
                    'info', 9000);
     }
 }, 250);
+// Each request notes the edit count it was made at; the last request is the
+// one that runs.
+const debouncedUpdateAndRedraw = () => {
+    peakHandEditsAtRedrawRequest = peakHandEdits;
+    runUpdateAndRedraw();
+};
 // log slider, 
 const initialPeakThreshold = BRUTUS_LIMITS.peak.initialThreshold;
 ui.peakThresholdSlider.value = valueToLogSlider(initialPeakThreshold);

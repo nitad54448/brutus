@@ -113,6 +113,32 @@ test('infinite margins remain decisive and missing MC source merit stays printab
     assert.ok(output.mc.includes('M20 ?'));
 });
 
+test('a reopened project keeps "no margin" (null) apart from "no Test Space Group" and keeps infinite margins', () => {
+    const { run } = harness();
+    const out = JSON.parse(run(`JSON.stringify((() => {
+        const base = {system:'cubic',a:5,b:5,c:5,alpha:90,beta:90,gamma:90,volume:125,m20:50};
+        solutions = [
+            { ...base, sgClass:'P--', sgMargin: null, sgScore: null, zero_correction: null },
+            { ...base, sgClass:'P--', sgMargin: Infinity },
+            { ...base, sgClass:'P--', sgMargin: -Infinity },
+            { ...base, sgClass:'P--', sgMargin: 1.25 },
+            { ...base },
+        ];
+        const saved = captureWorkspace();
+        validateWorkspace(saved);
+        const back = JSON.parse(JSON.stringify(saved, workspaceJsonReplacer), workspaceJsonReviver);
+        const list = normalizeRestoredSolutions(back.solutions);
+        return list.map(s => ({ has: 'sgMargin' in s, m: s.sgMargin === null ? 'null' : String(s.sgMargin),
+                                score: 'sgScore' in s, zero: 'zero_correction' in s }));
+    })())`));
+    assert.deepEqual(out.map(r => r.m), ['null', 'Infinity', '-Infinity', '1.25', 'undefined']);
+    assert.equal(out[0].has, true, 'null margin must survive the reopen');
+    assert.equal(out[4].has, false);
+    // Other non-finite numbers JSON wrote as null are still left unavailable.
+    assert.equal(out[0].score, false);
+    assert.equal(out[0].zero, false);
+});
+
 test('a version-2 project stores each pattern once and restores every run', () => {
     const { run } = harness();
     const result = run(`(() => {

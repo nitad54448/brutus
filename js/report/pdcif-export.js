@@ -94,6 +94,23 @@ const generatePdCIF = (sol) => {
     let sgName = null;          // a definite H-M symbol, or null
     let sgNumber = null;
     const notes = [];
+    // Test Space Group's verdict on this cell, written whichever way the symbol
+    // was chosen: the closing status line says "the file records that", so the
+    // file has to. null: Test Space Group ran but no other surviving class was
+    // refined to the same depth, so there is no margin -- not decisive, and
+    // said so. Infinity (the only class the data do not contradict) needs no note.
+    let notDecisiveNoted = false;
+    const pushMarginNote = () => {
+        const noMargin = sol.sgMargin === null && !!sol.sgClass;
+        if (!((typeof sol.sgMargin === 'number' && sol.sgMargin !== Infinity) || noMargin)) return;
+        if (!noMargin && sol.sgMargin >= decisiveNats) {
+            notes.push(`Margin over the runner-up: ${sol.sgMargin.toFixed(1)} nats (decisive).`);
+        } else {
+            notes.push(`NOT DECISIVE: ${sgMarginSummary(sol.sgMargin).text} ` +
+                       `(${decisiveNats.toFixed(1)} needed). Treat the symbol as one of several.`);
+            notDecisiveNoted = true;
+        }
+    };
 
     if (!mcRan) {
         notes.push('No space group analysis was run for this cell, so the symmetry');
@@ -107,6 +124,8 @@ const generatePdCIF = (sol) => {
                    (chosenSg.source ? ` (${toAsciiSg(chosenSg.source)}).` : '.'));
         const others = chosenAll.filter(g => g !== chosenSg);
         if (others.length) notes.push(`Also held for this solution: ${others.map(g => toAsciiSg(g.label)).join('; ')}.`);
+        if (sol.sgClass) notes.push(`Test Space Group: extinction class ${toAsciiSg(sol.sgClass)}.`);
+        pushMarginNote();
     } else {
         if (sol.sgMembers && sol.sgMembers.length > 0) {
             const parts = String(sol.sgMembers[0]).split(' (');
@@ -123,15 +142,7 @@ const generatePdCIF = (sol) => {
                              sol.sgMembers.map(toAsciiSg).join(', ')
                            : ''));
         }
-        // null: Test Space Group ran but no other class was refined as far as
-        // this one, so there is no margin -- not decisive, and said so.
-        const noMargin = sol.sgMargin === null && !!sol.sgClass;
-        if ((typeof sol.sgMargin === 'number' && sol.sgMargin !== Infinity) || noMargin) {
-            notes.push(!noMargin && sol.sgMargin >= decisiveNats
-                ? `Margin over the runner-up: ${sol.sgMargin.toFixed(1)} nats (decisive).`
-                : `NOT DECISIVE: ${sgMarginSummary(sol.sgMargin).text} ` +
-                  `(${decisiveNats.toFixed(1)} needed). Treat the symbol as one of several.`);
-        }
+        pushMarginNote();
         if (!sgName) {
             notes.push('Only an extinction class was determined, not a single space');
             notes.push('group, so the symmetry tags are left undetermined.');
@@ -208,7 +219,7 @@ const generatePdCIF = (sol) => {
                    `${toAsciiSg(sol.sgClass)} was resolved, which is not a single space group. ` +
                    `The cell is complete; the candidate groups are listed in a comment.`,
                    'info', 9000);
-    } else if ((typeof sol.sgMargin === 'number' && sol.sgMargin < decisiveNats) || sol.sgMargin === null) {
+    } else if (notDecisiveNoted) {
         showStatus(`pdCIF exported with space group ${sgName}, but Test Space Group was ` +
                    `NOT decisive (${sgMarginSummary(sol.sgMargin).text}). The file ` +
                    `records that; treat the symbol as one of several.`, 'info', 9000);
