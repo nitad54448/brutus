@@ -80,6 +80,12 @@
         .theme-switch:hover .track { border-color: var(--primary-accent); }
         .theme-switch input:focus-visible + .track { outline: 2px solid var(--primary-accent); outline-offset: 2px; }
         @media (prefers-reduced-motion: reduce) { .theme-switch .track i, .theme-switch .track svg { transition: none; } }
+        /* Windows contrast themes repaint the knob but keep the icons' own colours, which hides the icon in use: use system colours for both. */
+        @media (forced-colors: active) {
+            .theme-switch .track i { forced-color-adjust: none; background: Highlight; }
+            .theme-switch .track svg { color: CanvasText; }
+            .theme-switch input:not(:checked) + .track .sun, .theme-switch input:checked + .track .moon { color: HighlightText; }
+        }
         #help-shell { display: flex; flex: 1 1 auto; min-height: 0; }
         #left-panel {
             width: 280px; flex-shrink: 0; background-color: var(--panel);
